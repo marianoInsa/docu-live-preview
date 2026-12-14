@@ -1,0 +1,333 @@
+import { Marked, Renderer } from 'marked';
+import DOMPurify from 'dompurify';
+import katex from 'katex';
+import { get as getEmoji } from 'node-emoji';
+
+const ALERT_TITLES = {
+  note: 'Note',
+  tip: 'Tip',
+  important: 'Important',
+  warning: 'Warning',
+  caution: 'Caution',
+};
+
+const NAMED_ENTITIES = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+};
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[ch]);
+}
+
+function decodeEntities(text) {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, code) => {
+    if (code[0] === '#') {
+      const codePoint = code[1].toLowerCase() === 'x'
+        ? parseInt(code.slice(2), 16)
+        : parseInt(code.slice(1), 10);
+      try {
+        return Number.isFinite(codePoint) ? String.fromCodePoint(codePoint) : match;
+      } catch {
+        return match;
+      }
+    }
+    return NAMED_ENTITIES[code.toLowerCase()] ?? match;
+  });
+}
+
+export function slugifyHeading(text) {
+  const slug = String(text)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .trim()
+    .replace(/\s+/g, '-');
+  return slug || 'section';
+}
+
+function plainTextFromTokens(tokens) {
+  let text = '';
+  for (const token of tokens || []) {
+    if (token.type === 'html') continue;
+    if (token.type === 'br') {
+      text += ' ';
+      continue;
+    }
+    if (token.type === 'image') {
+      text += token.text || '';
+      continue;
+    }
+    if (Array.isArray(token.tokens)) {
+      text += plainTextFromTokens(token.tokens);
+      continue;
+    }
+    if (typeof token.text === 'string') text += token.text;
+  }
+  return decodeEntities(text);
+}
+
+function uniqueSlug(slug, used) {
+  let candidate = slug;
+  let suffix = 1;
+  while (used.has(candidate)) {
+    candidate = `${slug}-${suffix}`;
+    suffix += 1;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+function renderMath(tex, displayMode) {
+  try {
+    return katex.renderToString(tex, {
+      throwOnError: false,
+      strict: 'ignore',
+      displayMode,
+    });
+  } catch {
+    return escapeHtml(tex);
+  }
+}
+
+function createMathBlockExtension() {
+  return {
+    name: 'mathBlock',
+    level: 'block',
+    start(src) {
+      const match = /\n {0,3}\$\$/.exec(src);
+      return match ? match.index : -1;
+    },
+    tokenizer(src) {
+      if (!/^ {0,3}\$\$/.test(src)) return undefined;
+      const match = /^ {0,3}\$\$((?:(?!\$\$)[\s\S])+?)\$\$[ \t]*(?:\n+|$)/.exec(src);
+      if (!match) return undefined;
+      const text = match[1].trim();
+      if (!text) return undefined;
+      return { type: 'mathBlock', raw: match[0], text };
+    },
+    renderer(token) {
+      return `<div class="math-block">${renderMath(token.text, true)}</div>\n`;
+    },
+  };
+}
+
+function createMathInlineExtension() {
+  return {
+    name: 'mathInline',
+    level: 'inline',
+    start(src) {
+      const match = /\$/.exec(src);
+      return match ? match.index : -1;
+    },
+    tokenizer(src) {
+      if (src[0] !== '$') return undefined;
+
+      if (src.startsWith('$$')) {
+        const end = src.indexOf('$$', 2);
+        if (end === -1) return undefined;
+        const text = src.slice(2, end);
+        if (!text.trim() || text.includes('\n')) return undefined;
+        return { type: 'mathInline', raw: src.slice(0, end + 2), text, display: true };
+      }
+
+      const first = src[1];
+      if (!first || /\s/.test(first)) return undefined;
+
+      for (let i = 1; i < src.length; i += 1) {
+        const ch = src[i];
+        if (ch === '\n') return undefined;
+        if (ch === '\\') {
+          i += 1;
+          continue;
+        }
+        if (ch === '$') {
+          if (i === 1) return undefined;
+          if (/\s/.test(src[i - 1])) return undefined;
+          if (/\d/.test(src[i + 1] || '')) return undefined;
+          const text = src.slice(1, i);
+          return { type: 'mathInline', raw: src.slice(0, i + 1), text, display: false };
+        }
+      }
+      return undefined;
+    },
+    renderer(token) {
+      return renderMath(token.text, Boolean(token.display));
+    },
+  };
+}
+
+function createEmojiExtension() {
+  return {
+    name: 'emoji',
+    level: 'inline',
+    start(src) {
+      const match = /:[A-Za-z0-9_+-]+:/.exec(src);
+      return match ? match.index : -1;
+    },
+    tokenizer(src) {
+      if (src[0] !== ':') return undefined;
+      const match = /^:([A-Za-z0-9_+-]+):/.exec(src);
+      if (!match) return undefined;
+      const emoji = getEmoji(match[1]);
+      if (!emoji) return undefined;
+      return { type: 'emoji', raw: match[0], name: match[1], emoji };
+    },
+    renderer(token) {
+      return `<span class="emoji" role="img" aria-label=":${escapeHtml(token.name)}:">${escapeHtml(token.emoji)}</span>`;
+    },
+  };
+}
+
+function createHighlightExtension() {
+  return {
+    name: 'highlight',
+    level: 'inline',
+    childTokens: ['tokens'],
+    start(src) {
+      const match = /==/.exec(src);
+      return match ? match.index : -1;
+    },
+    tokenizer(src) {
+      if (!src.startsWith('==')) return undefined;
+      const match = /^==(?!=)([^\n]+?)(?<!=)==(?!=)/.exec(src);
+      if (!match) return undefined;
+      const text = match[1];
+      if (!text.trim()) return undefined;
+      const tokens = this.lexer.inlineTokens(text);
+      return { type: 'highlight', raw: match[0], text, tokens };
+    },
+    renderer(token) {
+      return `<mark>${this.parser.parseInline(token.tokens)}</mark>`;
+    },
+  };
+}
+
+function detectAlert(token) {
+  const first = token.tokens && token.tokens[0];
+  if (!first || first.type !== 'paragraph' || typeof first.text !== 'string') return null;
+  const match = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*(?:\r?\n|$)|[ \t]+)/i.exec(first.text);
+  if (!match) return null;
+  const type = match[1].toLowerCase();
+  return { type, title: ALERT_TITLES[type], prefixLength: match[0].length };
+}
+
+function stripPrefixFromInlineTokens(tokens, count) {
+  let remaining = count;
+  for (const token of tokens || []) {
+    if (remaining <= 0) break;
+    if (token.type !== 'text' || typeof token.text !== 'string') break;
+    if (token.text.length <= remaining) {
+      remaining -= token.text.length;
+      token.text = '';
+      token.raw = '';
+    } else {
+      token.text = token.text.slice(remaining);
+      if (typeof token.raw === 'string') {
+        token.raw = token.raw.slice(Math.min(remaining, token.raw.length));
+      }
+      remaining = 0;
+    }
+  }
+  return remaining <= 0;
+}
+
+function hasInlineContent(tokens) {
+  return (tokens || []).some((token) => {
+    if (token.type === 'text') return Boolean(token.text && token.text.trim());
+    return true;
+  });
+}
+
+class MarkdownRenderer extends Renderer {
+  constructor() {
+    super();
+    this.usedSlugs = new Set();
+    this.generatedHeadingIds = new Set();
+  }
+
+  code(token) {
+    const firstLangWord = (token.lang || '').trim().split(/\s+/)[0].toLowerCase();
+    if (firstLangWord === 'mermaid') {
+      return `<pre class="mermaid">${escapeHtml(token.text)}</pre>\n`;
+    }
+    return super.code(token);
+  }
+
+  heading(token) {
+    const plainText = plainTextFromTokens(token.tokens);
+    const id = uniqueSlug(slugifyHeading(plainText), this.usedSlugs);
+    this.generatedHeadingIds.add(id);
+    return `<h${token.depth} id="${escapeHtml(id)}">${this.parser.parseInline(token.tokens)}</h${token.depth}>\n`;
+  }
+
+  blockquote(token) {
+    const alert = detectAlert(token);
+    if (!alert) return super.blockquote(token);
+
+    const tokens = token.tokens.slice();
+    const first = tokens[0];
+    first.text = first.text.slice(alert.prefixLength);
+    if (typeof first.raw === 'string') {
+      first.raw = first.raw.slice(Math.min(alert.prefixLength, first.raw.length));
+    }
+    stripPrefixFromInlineTokens(first.tokens, alert.prefixLength);
+    if (!hasInlineContent(first.tokens)) tokens.shift();
+
+    const body = this.parser.parse(tokens);
+    return `<div class="markdown-alert markdown-alert-${alert.type}">\n`
+      + `<p class="markdown-alert-title">${alert.title}</p>\n`
+      + body
+      + '</div>\n';
+  }
+
+  list(token) {
+    const html = super.list(token);
+    if (!token.items.some((item) => item.task)) return html;
+    return html.replace(/^<(ul|ol)([^>]*)>/, '<$1$2 class="contains-task-list">');
+  }
+
+  listitem(item) {
+    const html = super.listitem(item);
+    if (!item.task) return html;
+    return html.replace(/^<li>/, '<li class="task-list-item">');
+  }
+
+  checkbox(token) {
+    return `<input ${token.checked ? 'checked="" ' : ''}disabled="" type="checkbox" class="task-list-item-checkbox">`;
+  }
+}
+
+export function renderMarkdown(markdown, { githubMode = false } = {}) {
+  const input = typeof markdown === 'string' ? markdown : '';
+  const marked = new Marked({ gfm: true, breaks: false });
+  marked.use({
+    extensions: [
+      createMathBlockExtension(),
+      createMathInlineExtension(),
+      createEmojiExtension(),
+      createHighlightExtension(),
+    ],
+  });
+  const renderer = new MarkdownRenderer();
+  const rawHtml = marked.parse(input, { renderer });
+  const purifier = typeof window !== 'undefined' ? DOMPurify(window) : DOMPurify;
+  // DOMPurify strips id/name values that match document properties (e.g. "title").
+  // Keep ids we generated for headings so internal links still resolve.
+  purifier.addHook('uponSanitizeAttribute', (node, data) => {
+    if (data.attrName !== 'id' || !renderer.generatedHeadingIds.has(data.attrValue)) return;
+    const tagName = (node.tagName || node.nodeName || '').toLowerCase();
+    if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
+  });
+  const config = githubMode ? { FORBID_ATTR: ['style'] } : {};
+  return purifier.sanitize(rawHtml, config);
+}
