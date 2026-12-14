@@ -69,3 +69,6 @@ node_modules/
 
 # Generated build output
 /dist/
+
+# OpenCode runtime state
+.opencode/runtime/

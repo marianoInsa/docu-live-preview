@@ -4,7 +4,7 @@
   "description": "[Markdown Live Preview](https://markdownlivepreview.com/) is a tiny web tool to preview Markdown formatted text.",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "vitest run",
     "update:css-version": "node scripts/update-css-version.mjs",
     "dev": "vite",
     "build": "vite build",
@@ -25,14 +25,22 @@
   "homepage": "https://github.com/tanabe/markdown-live-preview#readme",
   "devDependencies": {
     "http-server": "^14.1.1",
-    "vite": "^6.4.5"
+    "jsdom": "^27.4.0",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "github-markdown-css": "^5.8.1",
+    "html2canvas": "^1.4.1",
+    "jspdf": "^4.2.1",
+    "katex": "^0.16.47",
+    "lz-string": "^1.5.0",
+    "markdownlint": "^0.40.0",
     "marked": "^15.0.7",
+    "marked-katex-extension": "^5.1.13",
     "mermaid": "^12.2.0",
     "monaco-editor": "^0.52.2",
-    "storehouse-js": "github:tanabe/Storehouse-js"
+    "node-emoji": "^2.2.0"
   }
 }
