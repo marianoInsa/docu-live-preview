@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { htmlToMarkdown } from '../src/html-to-markdown.js';
 
 describe('htmlToMarkdown', () => {
@@ -29,7 +29,7 @@ describe('htmlToMarkdown', () => {
     const html = '<p><strong>bold</strong> <b>bold2</b> <em>em</em> <i>i</i> '
       + '<del>del</del> <s>s</s> <strike>strike</strike> <mark>mark</mark> <u>under</u></p>';
     expect(htmlToMarkdown(html)).toBe(
-      '**bold** **bold2** *em* *i* ~~del~~ ~~s~~ ~~strike~~ ==mark== __under__\n',
+      '**bold** **bold2** *em* *i* ~~del~~ ~~s~~ ~~strike~~ ==mark== <u>under</u>\n',
     );
   });
 
@@ -119,7 +119,7 @@ describe('htmlToMarkdown', () => {
       + '<span style="text-decoration: underline;">under</span> '
       + '<span style="font-weight: 700; text-decoration-line: underline;">both</span> '
       + '<strong style="font-weight: bold">no double</strong></p>';
-    expect(htmlToMarkdown(html)).toBe('**bold** __under__ **__both__** **no double**\n');
+    expect(htmlToMarkdown(html)).toBe('**bold** <u>under</u> **<u>both</u>** **no double**\n');
   });
 
   it('ignores script/style/head content and decodes entities', () => {
@@ -127,6 +127,30 @@ describe('htmlToMarkdown', () => {
       + '<style>.x{color:red}</style><script>alert(1)</script>'
       + '<p>Tom &amp; Jerry &lt;3 &quot;quoted&quot;</p>';
     expect(htmlToMarkdown(html)).toBe('Tom & Jerry <3 "quoted"\n');
+  });
+
+  it('parses untrusted HTML inertly via DOMParser without leaking handlers or scripts', () => {
+    const spy = vi.spyOn(DOMParser.prototype, 'parseFromString');
+    window.__xssFired = false;
+    try {
+      const html = '<p onclick="window.__xssFired = true">Safe</p>'
+        + '<img src="x.png" onerror="window.__xssFired = true">'
+        + '<script>window.__xssFired = true; alert(1)</script>'
+        + '<svg onload="window.__xssFired = true"></svg>';
+      const md = htmlToMarkdown(html);
+      expect(md).toBe('Safe\n\n![](x.png)\n');
+      expect(md).not.toMatch(/onerror|onclick|onload|alert|script/i);
+      expect(window.__xssFired).toBe(false);
+      expect(spy).toHaveBeenCalledWith(html, 'text/html');
+    } finally {
+      spy.mockRestore();
+      delete window.__xssFired;
+    }
+  });
+
+  it('handles malformed HTML safely', () => {
+    expect(htmlToMarkdown('<p>broken <strong>bold <a href="x">link</p>')).toBe('broken **bold [link](x)**\n');
+    expect(htmlToMarkdown('<div><span style="text-decoration: underline"><u>dup</span>')).toContain('<u>');
   });
 
   it('collapses excessive blank lines but preserves blank lines inside fenced code', () => {

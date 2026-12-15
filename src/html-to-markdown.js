@@ -268,7 +268,7 @@ function renderInlineNode(node, ctx) {
   if (italicTag) inner = wrapIfContent(inner, '*');
   if (strikeTag) inner = wrapIfContent(inner, '~~');
   if (markTag) inner = wrapIfContent(inner, '==');
-  if (underlineTag || underlineStyle) inner = wrapIfContent(inner, '__');
+  if (underlineTag || underlineStyle) inner = wrapIfContent(inner, '<u>', '</u>');
   if (boldTag || boldStyle) inner = wrapIfContent(inner, '**');
   return inner;
 }
@@ -339,9 +339,8 @@ export function htmlToMarkdown(html) {
   const source = String(html);
   if (!source.trim()) return '';
 
-  const root = document.createElement('div');
-  root.innerHTML = source;
-  const md = renderNodes(root.childNodes, { listDepth: 0 });
+  const root = new DOMParser().parseFromString(source, 'text/html');
+  const md = renderNodes(root.body.childNodes, { listDepth: 0 });
   const trimmed = md.replace(/\r\n?/g, '\n').trim();
   if (!trimmed) return '';
   return collapseBlankLinesOutsideFences(trimmed) + '\n';
