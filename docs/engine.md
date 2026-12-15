@@ -62,7 +62,7 @@ The object returned by `createMarkdownEngine` (and `createNodeEngine`) has four 
 | `validate(markdown, options)` | `config`, `file`, `maxLength`, `platform` | `Promise<ValidationResult>` |
 | `htmlToMarkdown(html)` | None | Markdown string |
 
-Non-string Markdown inputs are treated as an empty string. Options default to the engine's `platform` and `lintConfig`, except that `maxLength` has no engine-level default.
+`render` and `validate` treat non-string Markdown inputs as an empty string. `lint` coerces its input with `String(markdown ?? '')`, so `null` and `undefined` become `''` and other non-string values use their string form. Options default to the engine's `platform` and `lintConfig`, except that `maxLength` has no engine-level default.
 
 ### `render`
 
@@ -248,13 +248,14 @@ Each Mermaid fence is validated independently with `mermaid.parse`; the engine n
 - Diagnostics contain only diagnostic data, never rendered diagram output.
 - Syntax errors are classified from parser error shapes (`hash` object, `UnknownDiagramError`, or `MermaidParseError`). Any other rejection, including an infrastructure or parser crash whose message happens to contain "parse error", becomes a failed `mermaid` check with `MERMAID_RUNTIME_ERROR`. A manager or parser infrastructure failure is never reported as clean.
 
-Diagnostic locations start from the opening fence location. Mermaid parser line/column offsets are applied when the error provides them; otherwise the relative line falls back to `1` and the column to `1`. Fences nested in lists and blockquotes resolve to the mapped fence location.
+Diagnostic locations start from the opening fence location. Mermaid parser line/column offsets are applied when the error provides them. The relative line is the first available value from `error.hash.loc.first_line` (finite and at least `1`), a `line <number>` match in the error message, or `error.hash.line` (finite and at least `1`); otherwise it is `1`. The column is `error.hash.loc.first_column` when finite and at least `1`, otherwise `1`. Fences nested in lists and blockquotes resolve to the mapped fence location.
 
 Node DOM setup and caveat:
 
 - Mermaid's parser sanitizes some diagram types with DOMPurify, which normally needs browser globals in Node.
-- When `globalThis.window`, `globalThis.document`, and `globalThis.DOMParser` are not all defined, the Mermaid check temporarily installs those three globals from the DOM adapter, binds the cached DOMPurify default export to the adapter window, runs parsing, and restores the previous descriptors (or deletes the globals) in a `finally` block.
-- If any of those three globals already exists, the check does not install the adapter globals and uses the existing environment as-is.
+- If `globalThis.window`, `globalThis.document`, and `globalThis.DOMParser` are all already defined, the check does not touch those globals and uses the existing environment as-is.
+- Otherwise, the check reads the adapter's `window`. If it is missing or has no `document`, the callback runs without installing any globals.
+- When the adapter window is available and all three globals are not already defined, the check saves the current property descriptors for all three globals, overwrites all three with the adapter's `window`, `window.document`, and `window.DOMParser`, binds the cached DOMPurify default export to the adapter window, and runs parsing. This means a partial set of existing globals (one or two of the three) is overwritten too. In a `finally` block it restores each saved descriptor or deletes the global that did not previously exist.
 - While async parsing is in progress, the temporary globals are visible to other code in the same Node process. The check restores them afterward and tests verify that they are removed, but concurrent code that inspects browser globals can observe them during parsing.
 
 ### GitHub platform rules
@@ -333,14 +334,16 @@ Per-call `config` overrides the engine-level `lintConfig` rather than merging on
 
 ### Validation rules
 
-Before running markdownlint, the chosen config is validated:
+Before running markdownlint, the chosen config is validated unless it is `null` or `undefined`. In `lintMarkdown`, a `null` or `undefined` config means canonical defaults are used and validation is skipped. At the engine method boundary, an omitted (`undefined`) `config` first defaults to the engine-level `lintConfig`, while an explicit `config: null` reaches `lintMarkdown` as `null` and therefore uses canonical defaults.
 
-- It must be a non-null, non-array object.
+For a non-null, non-undefined config:
+
+- It must be an object and not an array.
 - `default` must be a boolean.
 - Every other rule value must be a boolean or a non-null, non-array object.
 - If a rule object has its own `severity` property, it must be one of `error`, `warning`, or `info` (lowercase).
 
-Invalid config returns a failed `markdownlint` check with `error.code: 'INVALID_CONFIG'`, a message naming the offending key and JSON value, and `error.details: { key, value }`. For a bad severity, `key` is `RULE.severity`. For a non-object config, `key` is `config`. Unknown rule ids are passed through and tolerated; they do not throw.
+Invalid config returns a failed `markdownlint` check with `error.code: 'INVALID_CONFIG'`, a message naming the offending key and JSON value, and `error.details: { key, value }`. For a bad severity, `key` is `RULE.severity`. For an invalid non-object config (such as an array, string, number, or boolean), `key` is `config`. Unknown rule ids are passed through and tolerated; they do not throw.
 
 ### Loading from disk
 
@@ -356,7 +359,7 @@ The UI creates one browser engine (`createMarkdownEngine()`) and uses `validate`
 - Outdated async validation results are ignored using a version counter.
 - Status display:
   - `error`: shows `Validation failed: <message>` from the first failed check.
-  - `incomplete`: lists skipped checks. For the size limit it shows `Markdown lint skipped for documents over 100,000 characters.`; other skipped checks show the check id and optional reason.
+  - `incomplete`: shows `Validation incomplete: <descriptions>`, where each skipped check contributes a sentence. For the size limit it shows `Validation incomplete: Markdown lint skipped for documents over 100,000 characters.`; other skipped checks use `<id> check skipped (<reason>).`, omitting the parenthesized reason when none is present. If no skipped check descriptions exist, it falls back to `Validation incomplete: some checks were skipped.`.
   - `complete` with diagnostics: shows `<count> problem(s)`, including warnings.
   - `complete` with no diagnostics: hides the status as clean.
 - Diagnostics are mapped to Monaco markers with `toMonacoMarkers`. Malformed diagnostics and locations without positive finite line/column values are ignored; missing end positions fall back to a one-character range.
@@ -406,7 +409,7 @@ Failed result (aggregate `error`): an invalid lint config fails `markdownlint` w
 ## Limitations and known caveats
 
 - Locations are best-effort token mappings. CRLF and lone CR input, nested lists and blockquotes, alerts, and tables are handled, but when a token cannot be matched to source text, its location falls back to the enclosing block or line 1, column 1. Only markdownlint diagnostics include end columns.
-- Mermaid locations are derived from the opening fence plus parser offsets when available. Parser versions can report missing or coarse offsets, which fall back to column 1 or relative line 1.
+- Mermaid locations are derived from the opening fence plus parser offsets when available. Relative line uses `error.hash.loc.first_line`, then a `line <number>` match in the error message, then `error.hash.line`, then `1`; column uses `error.hash.loc.first_column` or `1`. Parser versions can report missing or coarse offsets, so these fallbacks apply.
 - The Node Mermaid check temporarily touches global browser globals while parsing; see [Mermaid rules](#mermaid-rules).
 - The engine validates Mermaid syntax only. A diagram can parse and still render differently or fail in a browser due to layout or renderer issues.
 - The GitHub profile covers only highlight and raw HTML style diagnostics plus style stripping. Other platform differences are explicitly non-guaranteed.
