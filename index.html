@@ -15,8 +15,8 @@
           var useDark = raw === 'dark';
           document.documentElement.setAttribute('data-theme', useDark ? 'dark' : 'light');
 
-          var PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=a1a198514565';
-          var PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=5d3f5d9d207c';
+          var PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=e3dc51b8a261';
+          var PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=df221bf84b9d';
           var href = useDark ? PREVIEW_CSS_DARK : PREVIEW_CSS_LIGHT;
 
           var link = document.createElement('link');
@@ -30,39 +30,66 @@
         }
       })();
     </script>
-    <link rel="stylesheet" type="text/css" href="css/style.css?v=2c7cf80bc9e0">
+    <link rel="stylesheet" type="text/css" href="css/style.css?v=c77b372c25ee">
     <link rel="icon" type="image/png" href="favicon.png">
     <script type="module" src="/src/main.js?v=1.13.0"></script>
     <title>Markdown Live Preview</title>
+
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-77C1GEG9C8"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+
+      gtag('config', 'G-77C1GEG9C8');
+    </script>
   </head>
-
-  <!-- Google tag (gtag.js) -->
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-77C1GEG9C8"></script>
-  <script>
-    window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
-    gtag('js', new Date());
-
-    gtag('config', 'G-77C1GEG9C8');
-  </script>
 
   <body>
 
     <header>
         <div id="menu-items">
-            <div><a href="/">Markdown Live Preview</a></div>
-            <div><button type="button" id="open-button">Open</button></div>
-            <input type="file" id="open-file-input" accept=".md,.markdown,text/markdown" hidden>
-            <div id="copy-button"><a href="#">Copy</a></div>
-            <div id="export-button"><a href="#">Export PDF</a></div>
-            <div id="reset-button"><a href="#">Reset</a></div>
-            <div id="sync-button">
-              <input type="checkbox" id="sync-scroll-checkbox"><label for="sync-scroll-checkbox">Sync scroll</label>
-              <span style="margin-left:12px;"><input type="checkbox" id="theme-checkbox"><label for="theme-checkbox">Dark mode</label></span>
+            <a class="brand" href="/">Markdown Live Preview</a>
+            <div class="toolbar" role="toolbar" aria-label="Editor actions">
+                <div class="toolbar-group">
+                    <button type="button" id="open-button" class="toolbar-button">Open</button>
+                    <input type="file" id="open-file-input" accept=".md,.markdown,.html,.htm,text/markdown,text/html" hidden>
+                    <button type="button" id="save-button" class="toolbar-button">Save MD</button>
+                    <button type="button" id="clear-button" class="toolbar-button">Clear</button>
+                    <button type="button" id="reset-button" class="toolbar-button">Reset</button>
+                </div>
+                <div class="toolbar-group">
+                    <button type="button" id="copy-button" class="toolbar-button">Copy MD</button>
+                    <button type="button" id="copy-preview-button" class="toolbar-button">Copy Preview</button>
+                    <button type="button" id="html-to-markdown-button" class="toolbar-button" title="Convert HTML from clipboard to Markdown">HTML → MD</button>
+                    <div id="export-menu" class="export-menu">
+                        <button type="button" id="export-button" class="toolbar-button" aria-haspopup="menu" aria-expanded="false" aria-controls="export-dropdown">Export ▾</button>
+                        <div id="export-dropdown" class="export-dropdown" role="menu" aria-labelledby="export-button">
+                            <button type="button" id="export-html" class="export-item" role="menuitem">Export HTML</button>
+                            <button type="button" id="export-doc" class="export-item" role="menuitem">Export DOC</button>
+                            <button type="button" id="export-pdf" class="export-item" role="menuitem">Export PDF</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="toolbar-group toggles">
+                    <label class="toolbar-toggle"><input type="checkbox" id="sync-scroll-checkbox"><span>Sync scroll</span></label>
+                    <label class="toolbar-toggle"><input type="checkbox" id="theme-checkbox"><span>Dark mode</span></label>
+                    <label class="toolbar-toggle"><input type="checkbox" id="rtl-checkbox"><span>RTL</span></label>
+                    <label class="toolbar-toggle"><input type="checkbox" id="github-markdown-checkbox"><span>GitHub Markdown</span></label>
+                </div>
+                <div class="toolbar-group">
+                    <button type="button" id="preview-only-button" class="toolbar-button" aria-pressed="false">Preview only</button>
+                    <button type="button" id="swap-layout-button" class="toolbar-button" aria-pressed="false">Swap sides</button>
+                </div>
             </div>
         </div>
-        <div id="github"><a href="https://github.com/tanabe/markdown-live-preview"><img src="image/GitHub-Mark-Light-32px.webp"></a></div>
+        <div id="github"><a href="https://github.com/tanabe/markdown-live-preview" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository"><img src="image/GitHub-Mark-Light-32px.webp" alt="GitHub repository"></a></div>
     </header>
+
+    <div id="document-tabs" role="tablist" aria-label="Documents">
+        <button type="button" id="new-document-button" class="doc-tab-new">+ New</button>
+    </div>
 
     <div id="container" class="split-container">
 
@@ -81,6 +108,6 @@
         </div>
     </div>
 
-    <footer></footer>
+    <footer id="footer"></footer>
   </body>
 </html>

@@ -1,22 +1,41 @@
-import Storehouse from 'storehouse-js';
 import * as monaco from 'monaco-editor';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import mermaid from 'mermaid';
+import 'katex/dist/katex.min.css';
+import { getItem, setItem, removeItem } from './storage.js';
+import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
+import { createDocumentStore } from './documents.js';
+import { renderMarkdown } from './markdown.js';
+import { htmlToMarkdown } from './html-to-markdown.js';
+import {
+    getDocumentTitle,
+    sanitizeFilename,
+    downloadBlob,
+    collectDocumentStyles,
+    exportHtml,
+    exportDoc,
+    inlineTableStyles,
+    exportPdf
+} from './export.js';
+import { copyPreviewToClipboard } from './clipboard.js';
+import { lintMarkdown, toMonacoMarkers } from './linter.js';
 
-const init = () => {
-    let hasEdited = false;
-    let scrollBarSync = false;
+const NAMESPACE = 'com.markdownlivepreview';
+const STORAGE_KEYS = {
+    scroll: 'scroll_bar_settings',
+    theme: 'theme_settings',
+    rtl: 'rtl_settings',
+    github: 'github_markdown_settings'
+};
+const BOOT_THEME_KEY = 'com.markdownlivepreview_theme';
+const CONFIRM_RESET_MESSAGE = 'Are you sure you want to reset? Your changes will be lost.';
+const CONFIRM_CLEAR_MESSAGE = 'Are you sure you want to clear this document? Your changes will be lost.';
+const CONFIRM_DELETE_MESSAGE = 'Delete this document?';
+const LINT_DELAY_MS = 200;
+const LINT_MAX_CHARS = 100000; // shortcut: skip lint above 100k chars to avoid blocking UI; move to a worker if needed
+const MERMAID_DELAY_MS = 150;
 
-    const localStorageNamespace = 'com.markdownlivepreview';
-    const localStorageKey = 'last_state';
-    const localStorageScrollBarKey = 'scroll_bar_settings';
-    const localStorageThemeKey = 'theme_settings';
-    const confirmationMessage = 'Are you sure you want to reset? Your changes will be lost.';
-    let mermaidRenderTimer = null;
-    let mermaidRenderVersion = 0;
-    // default template
-    const defaultInput = `# Markdown syntax guide
+// default template
+const defaultInput = `# Markdown syntax guide
 
 ## Headers
 
@@ -69,11 +88,11 @@ You may be using [Markdown Live Preview](https://markdownlivepreview.com/).
 
 ## Tables
 
-| Left columns  | Right columns |
-| ------------- |:-------------:|
-| left foo      | right foo     |
-| left bar      | right bar     |
-| left baz      | right baz     |
+| Left columns  | Center columns | Right columns |
+| :------------ | :------------: | ------------: |
+| left foo      | center foo     | right foo     |
+| left bar      | center bar     | right bar     |
+| left baz      | center baz     | right baz     |
 
 ## Blocks of code
 
@@ -93,16 +112,168 @@ ${"`"}${"`"}${"`"}
 ## Inline code
 
 This web site is using ${"`"}markedjs/marked${"`"}.
+
+## Math
+
+Inline math: $x^2 + y^2 = z^2$
+
+$$
+\\int_0^1 x^2 \\, dx = \\frac{1}{3}
+$$
 `;
 
-    self.MonacoEnvironment = {
-        getWorker(_, label) {
-            return new Proxy({}, { get: () => () => { } });
-        }
-    }
+const init = () => {
+    let editor = null;
+    let hasEdited = false;
+    let scrollBarSync = false;
+    let githubMode = false;
+    let currentDocId = null;
+    let pendingHeading = null;
+    let suppressEditorChange = false;
+    let isScrolling = false;
+    let scrollGuardRaf = null;
+    let scrollGuardTimer = null;
+    let mermaidRenderTimer = null;
+    let mermaidRenderVersion = 0;
+    let lintTimer = null;
+    let exportInProgress = false;
 
-    let setupEditor = () => {
-        let editor = monaco.editor.create(document.querySelector('#editor'), {
+    const $ = (selector) => document.querySelector(selector);
+
+    const normalizeBoolean = (value, fallback = false) => {
+        if (value === true || value === 'true' || value === 1 || value === '1') return true;
+        if (value === false || value === 'false' || value === 0 || value === '0') return false;
+        return fallback;
+    };
+
+    const loadSetting = (key, fallback = false) => normalizeBoolean(getItem(NAMESPACE, key), fallback);
+
+    const saveSetting = (key, value) => {
+        setItem(NAMESPACE, key, Boolean(value));
+    };
+
+    const loadThemeSettings = () => {
+        const stored = getItem(NAMESPACE, STORAGE_KEYS.theme);
+        if (stored !== undefined && stored !== null) {
+            return normalizeBoolean(stored, false);
+        }
+        try {
+            // fallback to raw localStorage boot key used by inline script
+            const raw = localStorage.getItem(BOOT_THEME_KEY);
+            if (raw === 'dark') return true;
+            if (raw === 'light') return false;
+        } catch {
+            // ignore storage errors
+        }
+        return false;
+    };
+
+    const saveThemeSettings = (enabled) => {
+        saveSetting(STORAGE_KEYS.theme, enabled);
+        try {
+            localStorage.setItem(BOOT_THEME_KEY, enabled ? 'dark' : 'light');
+        } catch {
+            // ignore storage errors
+        }
+    };
+
+    // ----- button feedback -----
+
+    const buttonFlashState = new WeakMap();
+
+    const clearButtonFlash = (button) => {
+        if (!button) return;
+        const state = buttonFlashState.get(button);
+        if (!state) return;
+        clearTimeout(state.timer);
+        if (state.extraClass) button.classList.remove(state.extraClass);
+        button.textContent = state.original;
+        buttonFlashState.delete(button);
+    };
+
+    const flashButtonLabel = (button, message, duration = 1200, extraClass = '') => {
+        if (!button) return;
+        let state = buttonFlashState.get(button);
+        if (state) {
+            clearTimeout(state.timer);
+            if (state.extraClass && state.extraClass !== extraClass) {
+                button.classList.remove(state.extraClass);
+            }
+        } else {
+            state = { original: button.textContent };
+        }
+        if (extraClass) button.classList.add(extraClass);
+        button.textContent = message;
+        state.extraClass = extraClass;
+        state.timer = setTimeout(() => {
+            button.textContent = state.original;
+            if (state.extraClass) button.classList.remove(state.extraClass);
+            buttonFlashState.delete(button);
+        }, duration);
+        buttonFlashState.set(button, state);
+    };
+
+    // ----- clipboard utils -----
+
+    const copyTextToClipboard = async (text) => {
+        const value = String(text ?? '');
+        const clipboard = navigator.clipboard;
+        if (clipboard && typeof clipboard.writeText === 'function') {
+            try {
+                await clipboard.writeText(value);
+                return;
+            } catch {
+                // fall through to the execCommand fallback
+            }
+        }
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.top = '-1000px';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        let copied = false;
+        try {
+            copied = document.execCommand('copy');
+        } catch {
+            copied = false;
+        }
+        textarea.remove();
+        if (!copied) throw new Error('Clipboard copy failed');
+    };
+
+    // ----- documents -----
+
+    const docStore = createDocumentStore({
+        getItem,
+        setItem,
+        removeItem,
+        namespace: NAMESPACE
+    });
+
+    const replaceUrlHash = (hash) => {
+        const raw = String(hash || '');
+        const normalized = raw.startsWith('#') ? raw : `#${raw}`;
+        const url = `${location.pathname}${location.search}${normalized}`;
+        try {
+            history.replaceState(null, '', url);
+        } catch {
+            location.hash = normalized;
+        }
+    };
+
+    // ----- editor -----
+
+    self.MonacoEnvironment = {
+        getWorker() {
+            return new Proxy({}, { get: () => () => {} });
+        }
+    };
+
+    const setupEditor = () => {
+        const createdEditor = monaco.editor.create(document.querySelector('#editor'), {
             fontSize: 14,
             language: 'markdown',
             minimap: { enabled: false },
@@ -113,87 +284,77 @@ This web site is using ${"`"}markedjs/marked${"`"}.
                 horizontal: 'visible'
             },
             wordWrap: 'on',
-            hover: { enabled: false },
+            hover: { enabled: true },
             quickSuggestions: false,
             suggestOnTriggerCharacters: false,
             folding: false
         });
 
-        editor.onDidChangeModelContent(() => {
-            let changed = editor.getValue() != defaultInput;
-            if (changed) {
+        createdEditor.onDidChangeModelContent(() => {
+            if (suppressEditorChange) return;
+            const value = createdEditor.getValue();
+            if (value !== defaultInput) {
                 hasEdited = true;
             }
-            let value = editor.getValue();
-            convert(value);
-            saveLastContent(value);
+            renderPreview(value);
+            scheduleLint(value);
+            if (currentDocId) {
+                const saved = docStore.save(currentDocId, value);
+                updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
+            }
         });
 
-        editor.onDidScrollChange((e) => {
-            if (!scrollBarSync) {
-                return;
-            }
-
-            const scrollTop = e.scrollTop;
-            const scrollHeight = e.scrollHeight;
-            const height = editor.getLayoutInfo().height;
-
-            const maxScrollTop = scrollHeight - height;
-            const scrollRatio = scrollTop / maxScrollTop;
-
-            let previewElement = document.querySelector('#preview');
-            let targetY = (previewElement.scrollHeight - previewElement.clientHeight) * scrollRatio;
-            previewElement.scrollTo(0, targetY);
+        createdEditor.onDidScrollChange((event) => {
+            if (!scrollBarSync || isScrolling) return;
+            const preview = document.querySelector('#preview');
+            if (!preview) return;
+            const layoutHeight = createdEditor.getLayoutInfo().height;
+            const editorScrollHeight = Number.isFinite(event.scrollHeight)
+                ? event.scrollHeight
+                : createdEditor.getScrollHeight();
+            const editorMax = editorScrollHeight - layoutHeight;
+            const previewMax = preview.scrollHeight - preview.clientHeight;
+            if (!(editorMax > 0) || !(previewMax > 0)) return;
+            const ratio = Math.min(1, Math.max(0, event.scrollTop / editorMax));
+            holdScrollGuard();
+            requestAnimationFrame(() => {
+                preview.scrollTop = ratio * previewMax;
+            });
         });
 
-        return editor;
+        return createdEditor;
     };
 
-    let escapeHtml = (value) => {
-        return value
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    };
+    // ----- mermaid -----
 
-    let createMarkedRenderer = () => {
-        const renderer = new marked.Renderer();
-        const renderCode = renderer.code.bind(renderer);
-
-        renderer.code = (token) => {
-            const lang = (token.lang || '').match(/^\S*/)?.[0].toLowerCase();
-            if (lang !== 'mermaid') {
-                return renderCode(token);
-            }
-
-            return `<pre class="mermaid">${escapeHtml(token.text)}</pre>\n`;
-        };
-
-        return renderer;
-    };
-
-    let configureMermaid = (theme) => {
+    const configureMermaid = (theme) => {
         mermaid.initialize({
             startOnLoad: false,
             securityLevel: 'strict',
             theme,
             suppressErrorRendering: true,
+            parseError: () => {}
         });
     };
 
-    let showMermaidError = (element, error) => {
+    const showMermaidError = (element, error) => {
         const message = error && error.message ? error.message : 'Unable to render Mermaid chart.';
         element.classList.add('mermaid-error');
         element.textContent = `Mermaid render error: ${message}`;
     };
 
-    let getMermaidTheme = () => {
+    const getMermaidTheme = () => {
         return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default';
     };
 
-    let renderMermaidDiagramsNow = async (theme = getMermaidTheme()) => {
+    const cleanupMermaidStray = (renderId) => {
+        const tempDiv = document.getElementById(`d${renderId}`);
+        if (tempDiv && tempDiv.parentNode === document.body) tempDiv.remove();
+        const straySvg = document.getElementById(renderId);
+        if (straySvg && straySvg.parentNode === document.body) straySvg.remove();
+    };
+
+    const renderMermaidDiagramsNow = async (theme = getMermaidTheme()) => {
         const outputElement = document.querySelector('#output');
         if (!outputElement) {
             return;
@@ -212,8 +373,8 @@ This web site is using ${"`"}markedjs/marked${"`"}.
             element.dataset.mermaidSource = source;
             element.classList.remove('mermaid-error');
 
+            const renderId = `mermaid-${Date.now()}-${version}-${index}`;
             try {
-                const renderId = `mermaid-${Date.now()}-${version}-${index}`;
                 const { svg, bindFunctions } = await mermaid.render(renderId, source, element);
                 if (version !== mermaidRenderVersion) {
                     return;
@@ -223,87 +384,407 @@ This web site is using ${"`"}markedjs/marked${"`"}.
                     bindFunctions(element);
                 }
             } catch (error) {
-                showMermaidError(element, error);
+                if (version === mermaidRenderVersion) {
+                    showMermaidError(element, error);
+                }
+            } finally {
+                cleanupMermaidStray(renderId);
             }
         }
     };
 
-    let scheduleMermaidRender = () => {
+    const scheduleMermaidRender = () => {
         if (mermaidRenderTimer) {
             clearTimeout(mermaidRenderTimer);
         }
-
         mermaidRenderTimer = setTimeout(() => {
             mermaidRenderTimer = null;
-            renderMermaidDiagramsNow();
-        }, 150);
+            renderMermaidDiagramsNow().catch(() => {});
+        }, MERMAID_DELAY_MS);
     };
 
-    let renderMermaidDiagrams = (theme) => {
+    const renderMermaidDiagrams = (theme) => {
         if (mermaidRenderTimer) {
             clearTimeout(mermaidRenderTimer);
             mermaidRenderTimer = null;
         }
-
         return renderMermaidDiagramsNow(theme);
     };
 
-    let renderer = createMarkedRenderer();
+    // ----- preview rendering -----
 
-    // Render markdown text as html
-    let convert = (markdown) => {
-        let options = {
-            headerIds: false,
-            mangle: false,
-            renderer
-        };
-        let html = marked.parse(markdown, options);
-        let sanitized = DOMPurify.sanitize(html);
-        document.querySelector('#output').innerHTML = sanitized;
+    const enhancePreview = () => {
+        const output = document.querySelector('#output');
+        if (!output) return;
+        const preBlocks = Array.from(output.querySelectorAll('pre'));
+        for (const pre of preBlocks) {
+            if (pre.classList.contains('mermaid')) continue;
+            if (pre.querySelector('.code-copy-button')) continue;
+            const codeElement = pre.querySelector('code');
+            const codeText = (codeElement || pre).textContent || '';
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'code-copy-button';
+            button.setAttribute('aria-label', 'Copy code');
+            button.textContent = 'Copy';
+            button.addEventListener('click', async (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                try {
+                    await copyTextToClipboard(codeText);
+                    flashButtonLabel(button, 'Copied!', 1200, 'copied');
+                } catch {
+                    flashButtonLabel(button, 'Failed', 1200);
+                }
+            });
+            pre.appendChild(button);
+        }
+    };
+
+    const renderPreview = (value) => {
+        const output = document.querySelector('#output');
+        if (!output) return;
+        output.innerHTML = renderMarkdown(value, { githubMode });
+        enhancePreview();
         scheduleMermaidRender();
     };
 
-    // Reset input text
-    let reset = () => {
-        let changed = editor.getValue() != defaultInput;
-        if (hasEdited || changed) {
-            var confirmed = window.confirm(confirmationMessage);
-            if (!confirmed) {
-                return;
+    // ----- linter -----
+
+    const runLinter = (value) => {
+        if (!editor || !monaco.editor || typeof monaco.editor.setModelMarkers !== 'function') return;
+        const model = editor.getModel();
+        if (!model) return;
+        const text = typeof value === 'string' ? value : '';
+        let markers = [];
+        if (text.trim() !== '' && text.length <= LINT_MAX_CHARS) {
+            try {
+                markers = toMonacoMarkers(lintMarkdown(text), monaco);
+            } catch {
+                markers = [];
             }
         }
-        presetValue(defaultInput);
-        document.querySelectorAll('.column').forEach((element) => {
-            element.scrollTo({ top: 0 });
+        monaco.editor.setModelMarkers(model, 'markdownlint', markers);
+    };
+
+    const scheduleLint = (value) => {
+        if (lintTimer) {
+            clearTimeout(lintTimer);
+            lintTimer = null;
+        }
+        const text = typeof value === 'string' ? value : '';
+        if (text.trim() === '') {
+            runLinter('');
+            return;
+        }
+        lintTimer = setTimeout(() => {
+            lintTimer = null;
+            runLinter(text);
+        }, LINT_DELAY_MS);
+    };
+
+    // ----- scroll sync + headings -----
+
+    const holdScrollGuard = () => {
+        isScrolling = true;
+        if (scrollGuardTimer) clearTimeout(scrollGuardTimer);
+        if (scrollGuardRaf) cancelAnimationFrame(scrollGuardRaf);
+        scrollGuardRaf = requestAnimationFrame(() => {
+            scrollGuardRaf = null;
+            scrollGuardTimer = setTimeout(() => {
+                scrollGuardTimer = null;
+                isScrolling = false;
+            }, 80);
         });
     };
 
-    let presetValue = (value) => {
-        editor.setValue(value);
-        editor.revealPosition({ lineNumber: 1, column: 1 });
-        editor.focus();
+    const findOutputElementById = (id) => {
+        const output = document.querySelector('#output');
+        if (!output || !id) return null;
+        const candidates = output.querySelectorAll('[id]');
+        for (const element of candidates) {
+            if (element.id === id) return element;
+        }
+        return null;
+    };
+
+    const scrollToHeading = (id, behavior = 'smooth') => {
+        const preview = document.querySelector('#preview');
+        const target = findOutputElementById(id);
+        if (!preview || !target) return false;
+        const previewRect = preview.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const top = preview.scrollTop + (targetRect.top - previewRect.top) - 8;
+        preview.scrollTo({ top: Math.max(0, top), behavior });
+        return true;
+    };
+
+    const scrollBothTop = () => {
+        const preview = document.querySelector('#preview');
+        if (preview) preview.scrollTop = 0;
+        if (editor) {
+            try {
+                editor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
+            } catch {
+                // editor layout may not be measured yet
+            }
+        }
+    };
+
+    const setupPreviewScrollSync = () => {
+        const preview = document.querySelector('#preview');
+        if (!preview) return;
+        preview.addEventListener('scroll', () => {
+            if (!scrollBarSync || isScrolling || !editor) return;
+            const previewMax = preview.scrollHeight - preview.clientHeight;
+            if (!(previewMax > 0)) return;
+            const editorMax = editor.getScrollHeight() - editor.getLayoutInfo().height;
+            if (!(editorMax > 0)) return;
+            const ratio = Math.min(1, Math.max(0, preview.scrollTop / previewMax));
+            holdScrollGuard();
+            requestAnimationFrame(() => {
+                if (editor) editor.setScrollTop(ratio * editorMax);
+            });
+        });
+    };
+
+    // ----- tabs / document actions -----
+
+    const updateActiveTabTitle = (title) => {
+        const container = document.querySelector('#document-tabs');
+        if (!container || !currentDocId) return;
+        const tabs = container.querySelectorAll('.doc-tab');
+        for (const tab of tabs) {
+            if (tab.dataset.id !== currentDocId) continue;
+            const titleElement = tab.querySelector('.doc-tab-title');
+            if (titleElement) titleElement.textContent = title || 'Untitled';
+            const closeButton = tab.querySelector('.doc-tab-close');
+            if (closeButton) closeButton.setAttribute('aria-label', `Close ${title || 'Untitled'}`);
+            break;
+        }
+    };
+
+    const renderTabs = () => {
+        const container = document.querySelector('#document-tabs');
+        if (!container) return;
+        const newButton = container.querySelector('#new-document-button');
+        container.querySelectorAll('.doc-tab').forEach((tab) => tab.remove());
+        const fragment = document.createDocumentFragment();
+        let activeTab = null;
+
+        for (const doc of docStore.list()) {
+            const isActive = doc.id === currentDocId;
+            const tab = document.createElement('div');
+            tab.className = isActive ? 'doc-tab active' : 'doc-tab';
+            tab.dataset.id = doc.id;
+            tab.setAttribute('role', 'tab');
+            tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+            tab.tabIndex = 0;
+            const title = document.createElement('span');
+            title.className = 'doc-tab-title';
+            title.textContent = doc.title || 'Untitled';
+            title.title = doc.title || 'Untitled';
+            const closeButton = document.createElement('button');
+            closeButton.type = 'button';
+            closeButton.className = 'doc-tab-close';
+            closeButton.setAttribute('aria-label', `Close ${doc.title || 'Untitled'}`);
+            closeButton.textContent = '×';
+            closeButton.addEventListener('click', (event) => {
+                event.stopPropagation();
+                deleteDocument(doc.id);
+            });
+            tab.addEventListener('click', () => {
+                if (doc.id === currentDocId) return;
+                const target = docStore.get(doc.id);
+                if (target) loadDoc(target, { updateHash: true });
+            });
+            tab.addEventListener('keydown', (event) => {
+                if (event.target !== tab) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    tab.click();
+                }
+            });
+            tab.append(title, closeButton);
+            fragment.appendChild(tab);
+            if (isActive) activeTab = tab;
+        }
+
+        if (newButton) container.insertBefore(fragment, newButton);
+        else container.appendChild(fragment);
+
+        if (activeTab) {
+            const containerRect = container.getBoundingClientRect();
+            const tabRect = activeTab.getBoundingClientRect();
+            if (tabRect.left < containerRect.left) {
+                container.scrollLeft += tabRect.left - containerRect.left - 8;
+            } else if (tabRect.right > containerRect.right) {
+                container.scrollLeft += tabRect.right - containerRect.right + 8;
+            }
+        }
+    };
+
+    const presetValue = (value) => {
+        if (!editor) return;
+        suppressEditorChange = true;
+        try {
+            editor.setValue(typeof value === 'string' ? value : '');
+            editor.revealPosition({ lineNumber: 1, column: 1 });
+            editor.focus();
+        } finally {
+            suppressEditorChange = false;
+        }
         hasEdited = false;
     };
 
-    // ----- sync scroll position -----
-
-    let initScrollBarSync = (settings) => {
-        let checkbox = document.querySelector('#sync-scroll-checkbox');
-        checkbox.checked = settings;
-        scrollBarSync = settings;
-
-        checkbox.addEventListener('change', (event) => {
-            let checked = event.currentTarget.checked;
-            scrollBarSync = checked;
-            saveScrollBarSettings(checked);
-        });
+    const loadDoc = (doc, { updateHash = true } = {}) => {
+        if (!doc) return;
+        currentDocId = doc.id;
+        docStore.setActiveId(doc.id);
+        const content = typeof doc.content === 'string' ? doc.content : '';
+        presetValue(content);
+        renderPreview(content);
+        renderTabs();
+        if (lintTimer) {
+            clearTimeout(lintTimer);
+            lintTimer = null;
+        }
+        runLinter(content);
+        if (updateHash) replaceUrlHash(encodeDocHash(doc.id));
+        scrollBothTop();
+        hasEdited = false;
+        if (pendingHeading) {
+            const headingId = pendingHeading;
+            pendingHeading = null;
+            requestAnimationFrame(() => scrollToHeading(headingId, 'auto'));
+        }
     };
 
-    // ----- preview CSS loader (switch github-markdown css) -----
-    const PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=a1a198514565';
-    const PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=5d3f5d9d207c';
+    const deleteDocument = (documentId) => {
+        if (!window.confirm(CONFIRM_DELETE_MESSAGE)) return;
+        const before = docStore.list();
+        const removedIndex = before.findIndex((doc) => doc.id === documentId);
+        if (removedIndex === -1) return;
+        const wasActive = documentId === currentDocId;
+        if (!docStore.remove(documentId)) return;
+        if (!wasActive) {
+            renderTabs();
+            return;
+        }
+        const remaining = docStore.list();
+        if (remaining.length > 0) {
+            const nextMeta = remaining[Math.min(removedIndex, remaining.length - 1)];
+            const nextDoc = docStore.get(nextMeta.id);
+            if (nextDoc) {
+                loadDoc(nextDoc, { updateHash: true });
+                return;
+            }
+        }
+        const blank = docStore.create({ content: '' });
+        loadDoc(blank, { updateHash: true });
+    };
 
-    let setPreviewCss = (useDark) => {
+    const openDocumentFromContent = (content, filename = null, shareHash = null) => {
+        try {
+            const doc = docStore.create({ content, filename, shareHash });
+            loadDoc(doc, { updateHash: true });
+            return true;
+        } catch {
+            if (editor) {
+                presetValue(content);
+                renderPreview(content);
+                scheduleLint(content);
+                if (currentDocId) {
+                    const saved = docStore.save(currentDocId, content);
+                    updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(content));
+                }
+                scrollBothTop();
+            }
+            return false;
+        }
+    };
+
+    const setContentForCurrentDoc = (value) => {
+        if (!editor) return;
+        presetValue(value);
+        renderPreview(value);
+        if (currentDocId) {
+            const saved = docStore.save(currentDocId, value);
+            updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
+            replaceUrlHash(encodeDocHash(currentDocId));
+        }
+        if (lintTimer) {
+            clearTimeout(lintTimer);
+            lintTimer = null;
+        }
+        runLinter(value);
+        scrollBothTop();
+        hasEdited = false;
+    };
+
+    const resetDocument = () => {
+        if (!editor) return;
+        const changed = editor.getValue() !== defaultInput;
+        if (hasEdited || changed) {
+            if (!window.confirm(CONFIRM_RESET_MESSAGE)) return;
+        }
+        setContentForCurrentDoc(defaultInput);
+    };
+
+    const clearDocument = () => {
+        if (!editor) return;
+        if (editor.getValue() !== '') {
+            if (!window.confirm(CONFIRM_CLEAR_MESSAGE)) return;
+        }
+        setContentForCurrentDoc('');
+    };
+
+    const ensureMarkdownFilename = (name) => {
+        const cleaned = sanitizeFilename(name, 'document');
+        if (/\.md$/i.test(cleaned)) return cleaned;
+        if (/\.(?:markdown|mdown|mkd|txt)$/i.test(cleaned)) {
+            return cleaned.replace(/\.[^.]+$/, '.md');
+        }
+        return `${cleaned}.md`;
+    };
+
+    const saveMarkdownFile = () => {
+        if (!editor) return;
+        const button = document.querySelector('#save-button');
+        try {
+            const value = editor.getValue();
+            const activeDoc = currentDocId ? docStore.get(currentDocId) : null;
+            const baseName = activeDoc?.filename || getDocumentTitle(value);
+            const filename = ensureMarkdownFilename(baseName);
+            downloadBlob(new Blob([value], { type: 'text/markdown;charset=utf-8' }), filename);
+            flashButtonLabel(button, 'Saved!');
+        } catch {
+            window.alert('Unable to save the file. Please try again.');
+        }
+    };
+
+    const saveShareState = () => {
+        if (!editor) return;
+        const value = editor.getValue();
+        const compressed = encodeShareHash(value);
+        if (currentDocId) {
+            try {
+                docStore.save(currentDocId, value);
+                docStore.setShareHash(currentDocId, compressed);
+            } catch {
+                // metadata persistence is best effort
+            }
+        }
+        replaceUrlHash(compressed);
+        flashButtonLabel(document.querySelector('#save-button'), 'Saved!');
+    };
+
+    // ----- preview CSS / theme -----
+
+    const PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=e3dc51b8a261';
+    const PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=df221bf84b9d';
+
+    const setPreviewCss = (useDark) => {
         const link = document.getElementById('gh-markdown-link');
         const desired = useDark ? PREVIEW_CSS_DARK : PREVIEW_CSS_LIGHT;
         if (!link) {
@@ -329,234 +810,128 @@ This web site is using ${"`"}markedjs/marked${"`"}.
         });
     };
 
-    // ----- theme toggle (dark/light) -----
-    let setTheme = (enabled) => {
+    const setTheme = (enabled) => {
         document.documentElement.setAttribute('data-theme', enabled ? 'dark' : 'light');
     };
 
-    let initThemeToggle = (settings) => {
-        let checkbox = document.querySelector('#theme-checkbox');
+    const initThemeToggle = (settings) => {
+        const checkbox = document.querySelector('#theme-checkbox');
         if (!checkbox) return;
         checkbox.checked = settings;
         setTheme(settings);
 
-        // set Monaco editor theme to match page theme
         if (monaco && monaco.editor && typeof monaco.editor.setTheme === 'function') {
             monaco.editor.setTheme(settings ? 'vs-dark' : 'vs');
         }
-        // set preview css to match theme
-        setPreviewCss(settings);
+        setPreviewCss(settings).catch(() => {});
 
         checkbox.addEventListener('change', (event) => {
-            let checked = event.currentTarget.checked;
+            const checked = event.currentTarget.checked;
             setTheme(checked);
             saveThemeSettings(checked);
-            setPreviewCss(checked);
+            setPreviewCss(checked).catch(() => {});
             if (monaco && monaco.editor && typeof monaco.editor.setTheme === 'function') {
                 monaco.editor.setTheme(checked ? 'vs-dark' : 'vs');
             }
-            renderMermaidDiagrams();
+            renderMermaidDiagrams().catch(() => {});
         });
     };
 
-    let enableScrollBarSync = () => {
-        scrollBarSync = true;
+    const initScrollBarSync = (settings) => {
+        const checkbox = document.querySelector('#sync-scroll-checkbox');
+        if (!checkbox) return;
+        checkbox.checked = settings;
+        scrollBarSync = settings;
+        checkbox.addEventListener('change', (event) => {
+            scrollBarSync = event.currentTarget.checked;
+            saveSetting(STORAGE_KEYS.scroll, scrollBarSync);
+        });
     };
 
-    let disableScrollBarSync = () => {
-        scrollBarSync = false;
+    const applyRtl = (enabled) => {
+        const wrapper = document.querySelector('#preview-wrapper');
+        if (wrapper) wrapper.classList.toggle('rtl', Boolean(enabled));
     };
 
-    // ----- clipboard utils -----
+    const initRtlToggle = (settings) => {
+        const checkbox = document.querySelector('#rtl-checkbox');
+        if (!checkbox) return;
+        checkbox.checked = settings;
+        applyRtl(settings);
+        checkbox.addEventListener('change', (event) => {
+            const checked = event.currentTarget.checked;
+            applyRtl(checked);
+            saveSetting(STORAGE_KEYS.rtl, checked);
+        });
+    };
 
-    let copyToClipboard = (text, successHandler, errorHandler) => {
-        navigator.clipboard.writeText(text).then(
-            () => {
-                successHandler();
-            },
-
-            () => {
-                errorHandler();
+    const initGithubMarkdownToggle = (settings) => {
+        const checkbox = document.querySelector('#github-markdown-checkbox');
+        if (!checkbox) return;
+        githubMode = settings;
+        checkbox.checked = settings;
+        checkbox.addEventListener('change', (event) => {
+            githubMode = event.currentTarget.checked;
+            saveSetting(STORAGE_KEYS.github, githubMode);
+            if (editor) {
+                const value = editor.getValue();
+                renderPreview(value);
+                scheduleLint(value);
             }
-        );
-    };
-
-    let notifyCopied = () => {
-        let labelElement = document.querySelector("#copy-button a");
-        labelElement.innerHTML = "Copied!";
-        setTimeout(() => {
-            labelElement.innerHTML = "Copy";
-        }, 1000)
-    };
-
-    // ----- export preview -----
-
-    let restoreMermaidThemeAfterPrint = (theme) => {
-        const printMedia = window.matchMedia('print');
-        let printSessionStarted = false;
-
-        const cleanup = () => {
-            printMedia.removeEventListener('change', handlePrintMediaChange);
-        };
-
-        const handlePrintMediaChange = (event) => {
-            if (event.matches) {
-                printSessionStarted = true;
-                return;
-            }
-
-            if (!printSessionStarted) {
-                return;
-            }
-
-            cleanup();
-            renderMermaidDiagrams(theme);
-        };
-
-        printMedia.addEventListener('change', handlePrintMediaChange);
-        return cleanup;
-    };
-
-    let exportPreviewToPdf = () => {
-        const currentTheme = getMermaidTheme();
-        const printTheme = 'default';
-
-        const cleanupPrintThemeListener = currentTheme === 'dark'
-            ? restoreMermaidThemeAfterPrint(currentTheme)
-            : null;
-
-        renderMermaidDiagrams(printTheme).then(() => {
-            window.print();
-        }).catch((error) => {
-            // eslint-disable-next-line no-console
-            console.error('Failed to prepare PDF export', error);
-            if (currentTheme === 'dark') {
-                cleanupPrintThemeListener();
-                renderMermaidDiagrams(currentTheme);
-            }
-            window.alert('Unable to prepare the print preview. Please try again.');
         });
     };
 
-    // ----- setup -----
+    // ----- layout controls -----
 
-    // setup navigation actions
-    let setupOpenButton = () => {
-        const button = document.querySelector('#open-button');
-        const input = document.querySelector('#open-file-input');
+    const setupLayoutControls = () => {
+        const container = document.querySelector('#container');
+        const previewOnlyButton = document.querySelector('#preview-only-button');
+        const swapButton = document.querySelector('#swap-layout-button');
+        if (!container) return;
+        let previewOnly = false;
+        let swapped = false;
 
-        button.addEventListener('click', () => {
-            input.click();
-        });
-
-        input.addEventListener('change', async () => {
-            const file = input.files[0];
-            // Allow the same file to be selected again, including after a failed read.
-            input.value = '';
-            if (!file) return;
-
-            button.disabled = true;
-            let content;
-            try {
-                content = await file.text();
-            } catch (error) {
-                window.alert('Unable to read this file. Please try again.');
-                return;
-            } finally {
-                button.disabled = false;
-            }
-
-            presetValue(content);
-            document.querySelector('#preview').scrollTo({ top: 0 });
-        });
-    };
-
-    let setupResetButton = () => {
-        document.querySelector("#reset-button").addEventListener('click', (event) => {
-            event.preventDefault();
-            reset();
-        });
-    };
-
-    let setupCopyButton = (editor) => {
-        document.querySelector("#copy-button").addEventListener('click', (event) => {
-            event.preventDefault();
-            let value = editor.getValue();
-            copyToClipboard(value, () => {
-                notifyCopied();
-            },
-                () => {
-                    // nothing to do
-                });
-        });
-    };
-
-    let setupExportButton = () => {
-        const exportButton = document.querySelector('#export-button');
-        if (!exportButton) {
-            return;
+        if (previewOnlyButton) {
+            previewOnlyButton.addEventListener('click', () => {
+                previewOnly = !previewOnly;
+                container.classList.toggle('preview-only', previewOnly);
+                previewOnlyButton.setAttribute('aria-pressed', String(previewOnly));
+                previewOnlyButton.textContent = previewOnly ? 'Show editor' : 'Preview only';
+                if (editor) editor.layout();
+            });
         }
-        exportButton.addEventListener('click', (event) => {
-            event.preventDefault();
-            exportPreviewToPdf();
-        });
-    };
 
-    // ----- local state -----
-
-    let loadLastContent = () => {
-        let lastContent = Storehouse.getItem(localStorageNamespace, localStorageKey);
-        return lastContent;
-    };
-
-    let saveLastContent = (content) => {
-        let expiredAt = new Date(2099, 1, 1);
-        Storehouse.setItem(localStorageNamespace, localStorageKey, content, expiredAt);
-    };
-
-    let loadScrollBarSettings = () => {
-        let lastContent = Storehouse.getItem(localStorageNamespace, localStorageScrollBarKey);
-        return lastContent;
-    };
-
-    let loadThemeSettings = () => {
-        let last = Storehouse.getItem(localStorageNamespace, localStorageThemeKey);
-        if (last === null || last === undefined) {
-            try {
-                // fallback to raw localStorage boot key used by inline script
-                const raw = localStorage.getItem('com.markdownlivepreview_theme');
-                if (raw === 'dark') return true;
-                if (raw === 'light') return false;
-            } catch (e) {
-                // ignore
-            }
-        }
-        return last;
-    };
-
-    let saveScrollBarSettings = (settings) => {
-        let expiredAt = new Date(2099, 1, 1);
-        Storehouse.setItem(localStorageNamespace, localStorageScrollBarKey, settings, expiredAt);
-    };
-
-    let saveThemeSettings = (settings) => {
-        let expiredAt = new Date(2099, 1, 1);
-        Storehouse.setItem(localStorageNamespace, localStorageThemeKey, settings, expiredAt);
-        try {
-            localStorage.setItem('com.markdownlivepreview_theme', settings ? 'dark' : 'light');
-        } catch (e) {
-            // ignore storage errors
+        if (swapButton) {
+            swapButton.addEventListener('click', () => {
+                swapped = !swapped;
+                container.classList.toggle('swapped', swapped);
+                swapButton.setAttribute('aria-pressed', String(swapped));
+                if (editor) editor.layout();
+            });
         }
     };
 
-    let setupDivider = () => {
-        let lastLeftRatio = 0.5;
+    const setupDivider = () => {
+        let lastVisualLeftRatio = 0.5;
         const divider = document.getElementById('split-divider');
-        const leftPane = document.getElementById('edit');
-        const rightPane = document.getElementById('preview');
+        const editPane = document.getElementById('edit');
+        const previewPane = document.getElementById('preview');
         const container = document.getElementById('container');
+        if (!divider || !editPane || !previewPane || !container) return;
 
         let isDragging = false;
+        let dragOffset = 0;
+
+        const getVisualPanes = () => {
+            const swapped = container.classList.contains('swapped');
+            return swapped ? { left: previewPane, right: editPane } : { left: editPane, right: previewPane };
+        };
+
+        const applyWidths = (leftWidth, rightWidth) => {
+            const panes = getVisualPanes();
+            panes.left.style.width = `${leftWidth}px`;
+            panes.right.style.width = `${rightWidth}px`;
+        };
 
         divider.addEventListener('mouseenter', () => {
             divider.classList.add('hover');
@@ -568,90 +943,596 @@ This web site is using ${"`"}markedjs/marked${"`"}.
             }
         });
 
-        divider.addEventListener('mousedown', () => {
+        divider.addEventListener('mousedown', (event) => {
             isDragging = true;
             divider.classList.add('active');
             document.body.style.cursor = 'col-resize';
+            const dividerRect = divider.getBoundingClientRect();
+            dragOffset = event.clientX - dividerRect.left;
+            event.preventDefault();
         });
 
         divider.addEventListener('dblclick', () => {
             const containerRect = container.getBoundingClientRect();
-            const totalWidth = containerRect.width;
             const dividerWidth = divider.offsetWidth;
-            const halfWidth = (totalWidth - dividerWidth) / 2;
-
-            leftPane.style.width = halfWidth + 'px';
-            rightPane.style.width = halfWidth + 'px';
+            const availableWidth = containerRect.width - dividerWidth;
+            if (!(availableWidth > 0)) return;
+            const halfWidth = availableWidth / 2;
+            applyWidths(halfWidth, halfWidth);
+            lastVisualLeftRatio = 0.5;
+            if (editor) editor.layout();
         });
 
-        document.addEventListener('mousemove', (e) => {
+        document.addEventListener('mousemove', (event) => {
             if (!isDragging) return;
             document.body.style.userSelect = 'none';
             const containerRect = container.getBoundingClientRect();
-            const totalWidth = containerRect.width;
-            const offsetX = e.clientX - containerRect.left;
             const dividerWidth = divider.offsetWidth;
-
-            // Prevent overlap or out-of-bounds
-            const minWidth = 100;
-            const maxWidth = totalWidth - minWidth - dividerWidth;
-            const leftWidth = Math.max(minWidth, Math.min(offsetX, maxWidth));
-            leftPane.style.width = leftWidth + 'px';
-            rightPane.style.width = (totalWidth - leftWidth - dividerWidth) + 'px';
-            lastLeftRatio = leftWidth / (totalWidth - dividerWidth);
+            const availableWidth = containerRect.width - dividerWidth;
+            if (!(availableWidth > 0)) return;
+            const minWidth = Math.min(100, availableWidth / 2);
+            const maxWidth = availableWidth - minWidth;
+            const offsetX = event.clientX - containerRect.left;
+            const desiredLeftWidth = offsetX - dragOffset;
+            const leftWidth = Math.max(minWidth, Math.min(desiredLeftWidth, maxWidth));
+            const rightWidth = availableWidth - leftWidth;
+            applyWidths(leftWidth, rightWidth);
+            lastVisualLeftRatio = leftWidth / availableWidth;
         });
 
         document.addEventListener('mouseup', () => {
-            if (isDragging) {
-                isDragging = false;
-                divider.classList.remove('active');
-                divider.classList.remove('hover');
-                document.body.style.cursor = 'default';
-                document.body.style.userSelect = '';
-            }
+            if (!isDragging) return;
+            isDragging = false;
+            divider.classList.remove('active');
+            divider.classList.remove('hover');
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+            if (editor) editor.layout();
         });
 
         window.addEventListener('resize', () => {
             const containerRect = container.getBoundingClientRect();
-            const totalWidth = containerRect.width;
             const dividerWidth = divider.offsetWidth;
-            const availableWidth = totalWidth - dividerWidth;
-
-            const newLeft = availableWidth * lastLeftRatio;
-            const newRight = availableWidth * (1 - lastLeftRatio);
-
-            leftPane.style.width = newLeft + 'px';
-            rightPane.style.width = newRight + 'px';
+            const availableWidth = containerRect.width - dividerWidth;
+            if (!(availableWidth > 0)) return;
+            const leftWidth = availableWidth * lastVisualLeftRatio;
+            const rightWidth = availableWidth - leftWidth;
+            applyWidths(leftWidth, rightWidth);
         });
     };
 
+    // ----- open / convert -----
+
+    const looksLikeHtml = (text) => typeof text === 'string' && /<[a-z!/][^>]*>/i.test(text);
+
+    const setupOpenButton = () => {
+        const button = document.querySelector('#open-button');
+        const input = document.querySelector('#open-file-input');
+        if (!button || !input) return;
+
+        button.addEventListener('click', () => {
+            input.click();
+        });
+
+        input.addEventListener('change', async () => {
+            const file = input.files && input.files[0];
+            // Allow the same file to be selected again, including after a failed read.
+            input.value = '';
+            if (!file) return;
+
+            button.disabled = true;
+            try {
+                let content;
+                try {
+                    content = await file.text();
+                } catch {
+                    window.alert('Unable to read this file. Please try again.');
+                    return;
+                }
+
+                const fileName = file.name || 'document.md';
+                const isHtmlFile = /\.html?$/i.test(fileName)
+                    || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(content);
+                let markdown = content;
+                let newFilename = fileName;
+                if (isHtmlFile) {
+                    try {
+                        markdown = htmlToMarkdown(content);
+                    } catch {
+                        window.alert('Unable to convert this HTML file. Please try again.');
+                        return;
+                    }
+                    newFilename = `${fileName.replace(/\.html?$/i, '') || 'document'}.md`;
+                }
+                openDocumentFromContent(markdown, newFilename);
+            } catch {
+                window.alert('Unable to read this file. Please try again.');
+            } finally {
+                button.disabled = false;
+            }
+        });
+    };
+
+    const setupHtmlToMarkdownButton = () => {
+        const button = document.querySelector('#html-to-markdown-button');
+        if (!button) return;
+        button.title = 'Convert HTML from clipboard to Markdown';
+        button.addEventListener('click', async () => {
+            if (button.disabled) return;
+            button.disabled = true;
+            try {
+                const clipboard = navigator.clipboard;
+                if (!clipboard) {
+                    throw new Error('Clipboard API unavailable');
+                }
+                let html = '';
+                let readFailed = typeof clipboard.read !== 'function' && typeof clipboard.readText !== 'function';
+                if (typeof clipboard.read === 'function' && typeof ClipboardItem !== 'undefined') {
+                    try {
+                        const items = await clipboard.read();
+                        for (const item of items || []) {
+                            const types = item && item.types ? Array.from(item.types) : [];
+                            if (types.includes('text/html') && typeof item.getType === 'function') {
+                                const blob = await item.getType('text/html');
+                                const text = await blob.text();
+                                if (text && text.trim()) {
+                                    html = text;
+                                    break;
+                                }
+                            }
+                        }
+                    } catch {
+                        readFailed = true;
+                    }
+                }
+                if (!html && typeof clipboard.readText === 'function') {
+                    try {
+                        const text = await clipboard.readText();
+                        readFailed = false;
+                        if (looksLikeHtml(text)) {
+                            html = text;
+                        }
+                    } catch {
+                        readFailed = true;
+                    }
+                }
+                if (readFailed && !html) {
+                    throw new Error('Unable to read clipboard');
+                }
+                if (!html || !html.trim()) {
+                    window.alert('No HTML content found in clipboard.');
+                    return;
+                }
+                let markdown = '';
+                try {
+                    markdown = htmlToMarkdown(html);
+                } catch {
+                    markdown = '';
+                }
+                if (!markdown.trim()) {
+                    window.alert('No HTML content found in clipboard.');
+                    return;
+                }
+                openDocumentFromContent(markdown, null);
+            } catch {
+                window.alert('Unable to read HTML from clipboard. Allow clipboard access and copy the HTML again.');
+            } finally {
+                button.disabled = false;
+            }
+        });
+    };
+
+    // ----- copy / save / reset / clear -----
+
+    const setupResetButton = () => {
+        const button = document.querySelector('#reset-button');
+        if (!button) return;
+        button.addEventListener('click', (event) => {
+            event.preventDefault();
+            resetDocument();
+        });
+    };
+
+    const setupClearButton = () => {
+        const button = document.querySelector('#clear-button');
+        if (!button) return;
+        button.addEventListener('click', (event) => {
+            event.preventDefault();
+            clearDocument();
+        });
+    };
+
+    const setupSaveButton = () => {
+        const button = document.querySelector('#save-button');
+        if (!button) return;
+        button.addEventListener('click', (event) => {
+            event.preventDefault();
+            saveMarkdownFile();
+        });
+    };
+
+    const setupCopyButton = () => {
+        const button = document.querySelector('#copy-button');
+        if (!button) return;
+        button.addEventListener('click', async (event) => {
+            event.preventDefault();
+            if (!editor) return;
+            try {
+                await copyTextToClipboard(editor.getValue());
+                flashButtonLabel(button, 'Copied!');
+            } catch {
+                window.alert('Unable to copy to clipboard. Please try again.');
+            }
+        });
+    };
+
+    const setupCopyPreviewButton = () => {
+        const button = document.querySelector('#copy-preview-button');
+        if (!button) return;
+        button.addEventListener('click', async (event) => {
+            event.preventDefault();
+            try {
+                await runWithoutCodeCopyButtons((output) => copyPreviewToClipboard(output));
+                flashButtonLabel(button, 'Copied!');
+            } catch {
+                window.alert('Unable to copy preview. Please try again.');
+            }
+        });
+    };
+
+    // ----- export -----
+
+    const closeExportMenu = (restoreFocus = false) => {
+        const menu = document.querySelector('#export-menu');
+        const trigger = document.querySelector('#export-button');
+        if (!menu) return;
+        menu.classList.remove('open');
+        if (trigger) {
+            trigger.setAttribute('aria-expanded', 'false');
+            if (restoreFocus) trigger.focus();
+        }
+    };
+
+    const setExportMenuOpen = (open) => {
+        const menu = document.querySelector('#export-menu');
+        const trigger = document.querySelector('#export-button');
+        if (!menu || !trigger) return;
+        menu.classList.toggle('open', open);
+        trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+
+    const setupExportMenu = () => {
+        const menu = document.querySelector('#export-menu');
+        const trigger = document.querySelector('#export-button');
+        if (!menu || !trigger) return;
+        trigger.addEventListener('click', (event) => {
+            event.preventDefault();
+            if (exportInProgress) return;
+            setExportMenuOpen(!menu.classList.contains('open'));
+        });
+        document.addEventListener('click', (event) => {
+            if (!menu.classList.contains('open')) return;
+            if (event.target instanceof Node && menu.contains(event.target)) return;
+            closeExportMenu();
+        });
+    };
+
+    const runWithoutCodeCopyButtons = async (task) => {
+        const output = document.querySelector('#output');
+        if (!output) throw new Error('Missing preview');
+        output.querySelectorAll('.code-copy-button').forEach((button) => button.remove());
+        try {
+            return await task(output);
+        } finally {
+            enhancePreview();
+        }
+    };
+
+    const withLightPreview = async (task) => {
+        const wasDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        if (wasDark) {
+            document.documentElement.setAttribute('data-theme', 'light');
+            await setPreviewCss(false);
+        }
+        try {
+            await renderMermaidDiagrams('default');
+            try {
+                await document.fonts?.ready;
+            } catch {
+                // font loading is best effort
+            }
+            return await task();
+        } finally {
+            if (wasDark) {
+                document.documentElement.setAttribute('data-theme', 'dark');
+                try {
+                    await setPreviewCss(true);
+                } catch {
+                    // restore best effort
+                }
+                try {
+                    await renderMermaidDiagrams('dark');
+                } catch {
+                    // restore best effort
+                }
+            }
+        }
+    };
+
+    const runExport = async (progressLabel, task) => {
+        if (exportInProgress) return false;
+        const trigger = document.querySelector('#export-button');
+        const items = Array.from(document.querySelectorAll('#export-html, #export-doc, #export-pdf'));
+        const baseLabel = trigger ? (trigger.dataset.label || trigger.textContent || 'Export') : 'Export';
+        if (trigger) {
+            clearButtonFlash(trigger);
+            trigger.dataset.label = baseLabel;
+        }
+        exportInProgress = true;
+        if (trigger) {
+            trigger.disabled = true;
+            trigger.textContent = progressLabel;
+        }
+        items.forEach((item) => {
+            item.disabled = true;
+        });
+        try {
+            await task((label) => {
+                if (trigger) trigger.textContent = label;
+            });
+            return true;
+        } finally {
+            exportInProgress = false;
+            if (trigger) {
+                trigger.disabled = false;
+                trigger.textContent = baseLabel;
+            }
+            items.forEach((item) => {
+                item.disabled = false;
+            });
+        }
+    };
+
+    const handleExportHtml = async () => {
+        try {
+            const ran = await runExport('Exporting…', async () => {
+                await withLightPreview(async () => {
+                    await runWithoutCodeCopyButtons(async (output) => {
+                        const styles = collectDocumentStyles(document);
+                        const title = getDocumentTitle(editor.getValue());
+                        exportHtml({ bodyHtml: output.innerHTML, title, styles });
+                    });
+                });
+            });
+            if (ran) {
+                flashButtonLabel(document.querySelector('#export-button'), 'Downloaded!');
+            }
+        } catch {
+            window.alert('Unable to export HTML. Please try again.');
+        }
+    };
+
+    const handleExportDoc = async () => {
+        try {
+            const ran = await runExport('Exporting…', async () => {
+                await withLightPreview(async () => {
+                    await runWithoutCodeCopyButtons(async (output) => {
+                        const title = getDocumentTitle(editor.getValue());
+                        const bodyHtml = inlineTableStyles(output);
+                        exportDoc({ bodyHtml, title });
+                    });
+                });
+            });
+            if (ran) {
+                flashButtonLabel(document.querySelector('#export-button'), 'Downloaded!');
+            }
+        } catch {
+            window.alert('Unable to export DOC. Please try again.');
+        }
+    };
+
+    const handleExportPdf = async () => {
+        try {
+            const ran = await runExport('Exporting…', async (setProgressLabel) => {
+                await withLightPreview(async () => {
+                    await runWithoutCodeCopyButtons(async (output) => {
+                        const title = getDocumentTitle(editor.getValue());
+                        await exportPdf({
+                            sourceEl: output,
+                            title,
+                            onProgress: (page, total) => {
+                                setProgressLabel(`Exporting ${page}/${total}…`);
+                            }
+                        });
+                    });
+                });
+            });
+            if (ran) {
+                flashButtonLabel(document.querySelector('#export-button'), 'Downloaded!');
+            }
+        } catch {
+            window.alert('Unable to export PDF. Please try again.');
+        }
+    };
+
+    const setupExportActions = () => {
+        const htmlItem = document.querySelector('#export-html');
+        const docItem = document.querySelector('#export-doc');
+        const pdfItem = document.querySelector('#export-pdf');
+        if (htmlItem) {
+            htmlItem.addEventListener('click', () => {
+                closeExportMenu();
+                handleExportHtml();
+            });
+        }
+        if (docItem) {
+            docItem.addEventListener('click', () => {
+                closeExportMenu();
+                handleExportDoc();
+            });
+        }
+        if (pdfItem) {
+            pdfItem.addEventListener('click', () => {
+                closeExportMenu();
+                handleExportPdf();
+            });
+        }
+    };
+
+    // ----- misc setup -----
+
+    const setupNewDocumentButton = () => {
+        const button = document.querySelector('#new-document-button');
+        if (!button) return;
+        button.addEventListener('click', () => {
+            try {
+                const doc = docStore.create({ content: '' });
+                loadDoc(doc, { updateHash: true });
+            } catch {
+                // storage failure; keep current document
+            }
+        });
+    };
+
+    const setupInternalLinks = () => {
+        const output = document.querySelector('#output');
+        if (!output) return;
+        output.addEventListener('click', (event) => {
+            const target = event.target;
+            const link = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
+            if (!link || !output.contains(link)) return;
+            const href = link.getAttribute('href');
+            if (!href || !href.startsWith('#')) return;
+            if (href.startsWith('#doc=') || href.startsWith('#md=')) return;
+            let id = href.slice(1);
+            try {
+                id = decodeURIComponent(id);
+            } catch {
+                // keep raw id
+            }
+            if (scrollToHeading(id, 'smooth')) {
+                event.preventDefault();
+            }
+        });
+    };
+
+    const setupKeyboardShortcuts = () => {
+        document.addEventListener('keydown', (event) => {
+            const key = (event.key || '').toLowerCase();
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && key === 's') {
+                event.preventDefault();
+                saveShareState();
+                return;
+            }
+            if (event.key === 'Escape') {
+                const menu = document.querySelector('#export-menu');
+                if (menu && menu.classList.contains('open')) {
+                    closeExportMenu(true);
+                }
+            }
+        });
+    };
+
+    const setupHashRouting = () => {
+        window.addEventListener('hashchange', () => {
+            const parsed = parseLocationHash(location.hash);
+            if (!parsed) return;
+            if (parsed.type === 'share') {
+                const normalized = location.hash.replace(/^#/, '');
+                let doc = docStore.findByShareHash(normalized);
+                if (!doc) {
+                    try {
+                        doc = docStore.create({ content: parsed.content, shareHash: normalized });
+                    } catch {
+                        doc = null;
+                    }
+                }
+                if (doc) loadDoc(doc, { updateHash: false });
+                return;
+            }
+            if (parsed.type === 'doc') {
+                if (parsed.id === currentDocId) return;
+                const doc = docStore.get(parsed.id);
+                if (doc) loadDoc(doc, { updateHash: false });
+                return;
+            }
+            if (parsed.type === 'heading') {
+                pendingHeading = null;
+                scrollToHeading(parsed.id, 'smooth');
+            }
+        });
+    };
+
+    const initFooter = () => {
+        const footer = document.querySelector('#footer') || document.querySelector('footer');
+        if (!footer) return;
+        const hash = typeof __COMMIT_HASH__ !== 'undefined' ? __COMMIT_HASH__ : 'dev';
+        footer.textContent = `Commit ${hash}`;
+    };
+
+    const loadInitialDocument = () => {
+        const parsed = parseLocationHash(location.hash);
+        if (parsed && parsed.type === 'share') {
+            const normalized = location.hash.replace(/^#/, '');
+            let doc = docStore.findByShareHash(normalized);
+            if (!doc) {
+                try {
+                    doc = docStore.create({ content: parsed.content, shareHash: normalized });
+                } catch {
+                    doc = docStore.ensureInitialDoc(defaultInput);
+                    loadDoc(doc, { updateHash: true });
+                    return;
+                }
+            }
+            docStore.setActiveId(doc.id);
+            loadDoc(doc, { updateHash: false });
+            return;
+        }
+        if (parsed && parsed.type === 'doc') {
+            const doc = docStore.get(parsed.id);
+            if (doc) {
+                docStore.setActiveId(doc.id);
+                loadDoc(doc, { updateHash: false });
+                return;
+            }
+            const fallback = docStore.ensureInitialDoc(defaultInput);
+            loadDoc(fallback, { updateHash: true });
+            return;
+        }
+        if (parsed && parsed.type === 'heading') {
+            pendingHeading = parsed.id;
+            const doc = docStore.ensureInitialDoc(defaultInput);
+            loadDoc(doc, { updateHash: false });
+            return;
+        }
+        const doc = docStore.ensureInitialDoc(defaultInput);
+        loadDoc(doc, { updateHash: true });
+    };
+
     // ----- entry point -----
-    let lastContent = loadLastContent();
-    let editor = setupEditor();
-    if (typeof lastContent === 'string') {
-        presetValue(lastContent);
-    } else {
-        presetValue(defaultInput);
-    }
+    editor = setupEditor();
+    initFooter();
+    initThemeToggle(loadThemeSettings());
+    initScrollBarSync(loadSetting(STORAGE_KEYS.scroll, false));
+    initRtlToggle(loadSetting(STORAGE_KEYS.rtl, false));
+    initGithubMarkdownToggle(loadSetting(STORAGE_KEYS.github, false));
+    setupPreviewScrollSync();
     setupOpenButton();
+    setupHtmlToMarkdownButton();
     setupResetButton();
-    setupCopyButton(editor);
-    setupExportButton();
-
-    let scrollBarSettings = loadScrollBarSettings() || false;
-    initScrollBarSync(scrollBarSettings);
-
-    // initialize theme (dark/light)
-    let themeSettings = loadThemeSettings();
-    // normalize to boolean (Storehouse may return string or boolean)
-    if (themeSettings === 'true' || themeSettings === true) {
-        themeSettings = true;
-    } else {
-        themeSettings = false;
-    }
-    initThemeToggle(themeSettings);
-
+    setupClearButton();
+    setupSaveButton();
+    setupCopyButton();
+    setupCopyPreviewButton();
+    setupExportMenu();
+    setupExportActions();
+    setupLayoutControls();
+    setupNewDocumentButton();
     setupDivider();
+    setupInternalLinks();
+    setupKeyboardShortcuts();
+    setupHashRouting();
+    loadInitialDocument();
 };
 
 window.addEventListener("load", () => {
