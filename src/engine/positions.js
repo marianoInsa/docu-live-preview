@@ -36,6 +36,46 @@ export function offsetToLocation(source, offset, file = null) {
 }
 
 /**
+ * Finds a token whose raw text has container prefixes (list indentation,
+ * blockquote markers) stripped from each line by Marked.
+ * @param {string} normalized
+ * @param {string} raw
+ * @param {{ cursor: number, windowStart: number, windowEnd: number }} state
+ * @returns {{ start: number, end: number } | null}
+ */
+function findPrefixedRange(normalized, raw, state) {
+  const rawLines = raw.split('\n');
+  if (!rawLines[0]) return null;
+  const starts = lineStarts(normalized);
+  const lines = starts.map((start, index) => {
+    const end = index + 1 < starts.length ? starts[index + 1] - 1 : normalized.length;
+    return { start, end, text: normalized.slice(start, end) };
+  });
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const first = lines[i];
+    if (!first.text.endsWith(rawLines[0])) continue;
+    let last = first;
+    let matched = true;
+    for (let offset = 1; offset < rawLines.length; offset += 1) {
+      const line = lines[i + offset];
+      if (!line || !line.text.endsWith(rawLines[offset])) {
+        matched = false;
+        break;
+      }
+      last = line;
+    }
+    if (!matched) continue;
+    const start = first.end - rawLines[0].length;
+    if (start < state.cursor || start < state.windowStart || last.end > state.windowEnd) {
+      continue;
+    }
+    return { start, end: last.end };
+  }
+  return null;
+}
+
+/**
  * Maps each token in a Marked token tree to its 1-based source location.
  * @param {any[]} tokens
  * @param {string} source
@@ -57,6 +97,7 @@ export function mapTokenLocations(tokens, source, file = null) {
 
     const raw = typeof token.raw === 'string' ? normalizeSource(token.raw) : '';
     let start = -1;
+    let end = -1;
     if (raw) {
       const index = normalized.indexOf(raw, state.cursor);
       if (
@@ -66,7 +107,15 @@ export function mapTokenLocations(tokens, source, file = null) {
         && index + raw.length <= state.windowEnd
       ) {
         start = index;
-        state.cursor = index + raw.length;
+        end = index + raw.length;
+        state.cursor = end;
+      } else if (token.type === 'code') {
+        const prefixed = findPrefixedRange(normalized, raw, state);
+        if (prefixed) {
+          start = prefixed.start;
+          end = prefixed.end;
+          state.cursor = end;
+        }
       }
     }
 
@@ -75,7 +124,7 @@ export function mapTokenLocations(tokens, source, file = null) {
 
     const childState = start === -1
       ? { cursor: state.cursor, windowStart: state.windowStart, windowEnd: state.windowEnd }
-      : { cursor: start, windowStart: start, windowEnd: start + raw.length };
+      : { cursor: start, windowStart: start, windowEnd: end };
 
     if (Array.isArray(token.tokens)) walkTokens(token.tokens, childState, location);
     if (Array.isArray(token.items)) walkTokens(token.items, childState, location);

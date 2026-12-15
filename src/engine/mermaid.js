@@ -46,8 +46,69 @@ function isSyntaxError(error) {
   if (!error || typeof error !== 'object') return false;
   if (error.hash && typeof error.hash === 'object') return true;
   if (error.name === 'UnknownDiagramError') return true;
-  return /parse error|lexical error|parsing failed|syntax error|no diagram type detected/i
-    .test(errorMessage(error));
+  const constructorName = error.constructor?.name;
+  return constructorName === 'UnknownDiagramError' || constructorName === 'MermaidParseError';
+}
+
+const PARSER_GLOBALS = ['window', 'document', 'DOMParser'];
+
+/**
+ * In Node, dompurify evaluates without a window and becomes a no-op factory.
+ * Give its cached default export a working sanitizer bound to the adapter DOM
+ * so Mermaid's label sanitization works without browser globals.
+ * @param {any} win
+ */
+async function ensureDomPurify(win) {
+  const module = await import('dompurify');
+  const purifier = module.default;
+  if (
+    typeof purifier !== 'function'
+    || typeof purifier.addHook === 'function'
+    || typeof purifier.sanitize === 'function'
+  ) {
+    return;
+  }
+  const working = purifier(win);
+  if (typeof working.addHook === 'function') {
+    Object.assign(purifier, working);
+  }
+}
+
+/**
+ * Mermaid's parser sanitizes some diagram types with DOMPurify, which needs
+ * browser globals. In Node, temporarily install the adapter DOM and restore
+ * the previous globals afterwards.
+ * @param {any} dom
+ * @param {() => Promise<any>} callback
+ */
+async function withParserDom(dom, callback) {
+  if (
+    typeof globalThis.window !== 'undefined'
+    && typeof globalThis.document !== 'undefined'
+    && typeof globalThis.DOMParser !== 'undefined'
+  ) {
+    return callback();
+  }
+  const win = dom?.window;
+  if (!win || !win.document) return callback();
+
+  /** @type {Array<{ key: string, descriptor: PropertyDescriptor | undefined }>} */
+  const saved = PARSER_GLOBALS.map((key) => ({
+    key,
+    descriptor: Object.getOwnPropertyDescriptor(globalThis, key),
+  }));
+  globalThis.window = win;
+  globalThis.document = win.document;
+  globalThis.DOMParser = win.DOMParser;
+  try {
+    await ensureDomPurify(win);
+    return await callback();
+  } finally {
+    for (const { key, descriptor } of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
 }
 
 function relativeLine(error) {
@@ -91,10 +152,10 @@ function visitTokens(tokens, visit) {
 
 /**
  * @param {string} markdown
- * @param {{ file?: string | null }} [options]
+ * @param {{ file?: string | null, dom?: any }} [options]
  * @returns {Promise<import('./diagnostics.js').CheckResult>}
  */
-export async function checkMermaid(markdown, { file = null } = {}) {
+export async function checkMermaid(markdown, { file = null, dom } = {}) {
   let fences;
   try {
     const { tokens, locations } = lexMarkdown(markdown, { file });
@@ -112,33 +173,36 @@ export async function checkMermaid(markdown, { file = null } = {}) {
     return { id: 'mermaid', status: 'passed', diagnostics: [] };
   }
 
-  let mermaid;
+  let diagnostics;
   try {
-    mermaid = await loadMermaid();
-    mermaid.initialize(MERMAID_CONFIG);
+    diagnostics = await withParserDom(dom, async () => {
+      const mermaid = await loadMermaid();
+      mermaid.initialize(MERMAID_CONFIG);
+      const found = [];
+      for (const { token, location } of fences) {
+        try {
+          await mermaid.parse(token.text);
+        } catch (error) {
+          if (!isSyntaxError(error)) throw error;
+          const message = errorMessage(error).replace(/\s+/g, ' ').trim()
+            || 'Invalid Mermaid syntax';
+          found.push({
+            ruleId: 'mermaid/syntax-error',
+            severity: 'error',
+            source: 'mermaid',
+            message,
+            location: {
+              file: location.file ?? file ?? null,
+              line: location.line + relativeLine(error),
+              column: location.column + parserColumn(error) - 1,
+            },
+          });
+        }
+      }
+      return found;
+    });
   } catch (error) {
     return runtimeFailure(error);
-  }
-
-  const diagnostics = [];
-  for (const { token, location } of fences) {
-    try {
-      await mermaid.parse(token.text);
-    } catch (error) {
-      if (!isSyntaxError(error)) return runtimeFailure(error);
-      const message = errorMessage(error).replace(/\s+/g, ' ').trim() || 'Invalid Mermaid syntax';
-      diagnostics.push({
-        ruleId: 'mermaid/syntax-error',
-        severity: 'error',
-        source: 'mermaid',
-        message,
-        location: {
-          file: location.file ?? file ?? null,
-          line: location.line + relativeLine(error),
-          column: location.column + parserColumn(error) - 1,
-        },
-      });
-    }
   }
 
   const sorted = sortDiagnostics(diagnostics);

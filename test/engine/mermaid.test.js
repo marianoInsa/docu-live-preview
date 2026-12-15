@@ -82,7 +82,7 @@ describe('mermaid syntax check', () => {
     expect(result).toEqual({ id: 'mermaid', status: 'passed', diagnostics: [] });
   });
 
-  it('handles mermaid fences nested in lists', async () => {
+  it('locates mermaid fences nested in lists at the opening fence', async () => {
     const markdown = [
       '- diagram:',
       '',
@@ -93,9 +93,33 @@ describe('mermaid syntax check', () => {
       '',
     ].join('\n');
 
-    const result = await checkMermaid(markdown);
+    const result = await checkMermaid(markdown, { file: 'docs/list.md' });
+
     expect(result.status).toBe('findings');
-    expect(result.diagnostics).toHaveLength(1);
+    expect(result.diagnostics).toEqual([expect.objectContaining({
+      ruleId: 'mermaid/syntax-error',
+      location: { file: 'docs/list.md', line: 5, column: 3 },
+    })]);
+  });
+
+  it('locates mermaid fences nested in blockquotes at the opening fence', async () => {
+    const markdown = [
+      '> diagram:',
+      '>',
+      '> ```mermaid',
+      '> graph TD',
+      '> A-->',
+      '> ```',
+      '',
+    ].join('\n');
+
+    const result = await checkMermaid(markdown, { file: 'docs/quote.md' });
+
+    expect(result.status).toBe('findings');
+    expect(result.diagnostics).toEqual([expect.objectContaining({
+      ruleId: 'mermaid/syntax-error',
+      location: { file: 'docs/quote.md', line: 5, column: 3 },
+    })]);
   });
 
   it('returns a failed check for parser runtime errors instead of clean', async () => {
@@ -110,6 +134,25 @@ describe('mermaid syntax check', () => {
       status: 'failed',
       diagnostics: [],
       error: { code: 'MERMAID_RUNTIME_ERROR', message: 'parser crashed' },
+    });
+  });
+
+  it('keeps runtime errors containing parse error text as runtime failures', async () => {
+    const mermaid = (await import('mermaid')).default;
+    const parse = vi.spyOn(mermaid, 'parse')
+      .mockRejectedValueOnce(new Error('Parse error while loading parser runtime'));
+
+    const result = await checkMermaid(VALID, { file: 'a.md' });
+
+    expect(parse).toHaveBeenCalled();
+    expect(result).toEqual({
+      id: 'mermaid',
+      status: 'failed',
+      diagnostics: [],
+      error: {
+        code: 'MERMAID_RUNTIME_ERROR',
+        message: 'Parse error while loading parser runtime',
+      },
     });
   });
 
@@ -175,6 +218,82 @@ describe('engine validate aggregation', () => {
     expect(typeof globalThis.window).toBe('undefined');
     expect(typeof globalThis.document).toBe('undefined');
   }, 15000);
+
+  it('validates common Mermaid diagram types under Node without leaking DOM globals', async () => {
+    expect(typeof globalThis.window).toBe('undefined');
+    expect(typeof globalThis.document).toBe('undefined');
+    expect(typeof globalThis.DOMParser).toBe('undefined');
+    const engine = createNodeEngine();
+    const markdown = [
+      '# Diagrams',
+      '',
+      '```mermaid',
+      'graph TD',
+      'A-->B',
+      '```',
+      '',
+      '```mermaid',
+      'classDiagram',
+      'class Animal',
+      'Animal : +int age',
+      '```',
+      '',
+      '```mermaid',
+      'gantt',
+      'title Plan',
+      'task :a1, 2020-01-01, 30d',
+      '```',
+      '',
+      '```mermaid',
+      'mindmap',
+      '  root((mindmap))',
+      '    Origins',
+      '    Research',
+      '```',
+      '',
+    ].join('\n');
+
+    const result = await engine.validate(markdown);
+
+    expect(result.status).toBe('complete');
+    expect(result.diagnostics).toEqual([]);
+    expect(result.checks.map((c) => [c.id, c.status])).toEqual([
+      ['markdownlint', 'passed'],
+      ['math', 'passed'],
+      ['mermaid', 'passed'],
+      ['platform', 'passed'],
+    ]);
+    expect(typeof globalThis.window).toBe('undefined');
+    expect(typeof globalThis.document).toBe('undefined');
+    expect(typeof globalThis.DOMParser).toBe('undefined');
+  }, 20000);
+
+  it('reports broken class diagrams under Node and still restores DOM globals', async () => {
+    expect(typeof globalThis.window).toBe('undefined');
+    const engine = createNodeEngine();
+    const markdown = [
+      '# Diagram',
+      '',
+      '```mermaid',
+      'classDiagram',
+      'class A {',
+      '```',
+      '',
+    ].join('\n');
+
+    const result = await engine.validate(markdown, { file: 'docs/class.md' });
+
+    expect(result.status).toBe('complete');
+    expect(result.checks.find((c) => c.id === 'mermaid').status).toBe('findings');
+    expect(result.diagnostics).toEqual([expect.objectContaining({
+      ruleId: 'mermaid/syntax-error',
+      source: 'mermaid',
+      location: expect.objectContaining({ file: 'docs/class.md', line: 5 }),
+    })]);
+    expect(typeof globalThis.window).toBe('undefined');
+    expect(typeof globalThis.document).toBe('undefined');
+    expect(typeof globalThis.DOMParser).toBe('undefined');
+  }, 20000);
 
   it('aggregates lint, math, mermaid and platform finding checks in fixed order', async () => {
     const engine = createNodeEngine();

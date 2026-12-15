@@ -116,6 +116,42 @@ describe('mapTokenLocations', () => {
     expect(locations.get(secondMath)).toEqual({ file: null, line: 3, column: 9 });
   });
 
+  it('locates prefix-stripped multi-line code tokens inside lists and blockquotes', () => {
+    const listCode = {
+      type: 'code',
+      raw: '```mermaid\ngraph TD\nA-->',
+      lang: 'mermaid',
+      text: 'graph TD\nA-->',
+    };
+    const listItem = {
+      type: 'list_item',
+      raw: '- item\n\n  ```mermaid\n  graph TD\n  A-->',
+      tokens: [listCode],
+    };
+    const list = { type: 'list', raw: listItem.raw, items: [listItem] };
+    const listSource = '- item\n\n  ```mermaid\n  graph TD\n  A-->';
+    const listLocations = mapTokenLocations([list], listSource, 'doc.md');
+    expect(listLocations.get(listCode)).toEqual({ file: 'doc.md', line: 3, column: 3 });
+
+    const quoteCode = {
+      type: 'code',
+      raw: '```mermaid\ngraph TD\nA-->',
+      lang: 'mermaid',
+      text: 'graph TD\nA-->',
+    };
+    const quoteSource = '> item\n>\n> ```mermaid\n> graph TD\n> A-->';
+    const blockquote = {
+      type: 'blockquote',
+      raw: quoteSource,
+      tokens: [
+        { type: 'paragraph', raw: 'item', tokens: [{ type: 'text', raw: 'item' }] },
+        quoteCode,
+      ],
+    };
+    const quoteLocations = mapTokenLocations([blockquote], quoteSource, 'doc.md');
+    expect(quoteLocations.get(quoteCode)).toEqual({ file: 'doc.md', line: 3, column: 3 });
+  });
+
   it('falls back to the enclosing block start when a token cannot be located', () => {
     const missing = { type: 'unknown', raw: 'not-in-source' };
     const child = { type: 'mathInline', raw: '$x$' };

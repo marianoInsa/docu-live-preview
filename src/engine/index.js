@@ -111,7 +111,7 @@ export function createMarkdownEngine({
         platformCheck = renderFailureCheck('platform', renderError);
       }
 
-      const mermaidCheck = await checkMermaid(text, { file });
+      const mermaidCheck = await checkMermaid(text, { file, dom: adapter });
       return combineChecks([lintCheck, mathCheck, mermaidCheck, platformCheck]);
     },
     htmlToMarkdown(html) {
