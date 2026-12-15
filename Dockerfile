@@ -3,8 +3,8 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
-ARG COMMIT_HASH
-ENV COMMIT_HASH=$COMMIT_HASH
+ARG COMMIT_SHA
+ENV COMMIT_SHA=$COMMIT_SHA
 RUN npm run build
 
 FROM nginx:alpine
