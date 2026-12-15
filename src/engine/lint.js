@@ -1,7 +1,11 @@
 import { lint as markdownlintSyncLint } from 'markdownlint/sync';
+import rawLintConfig from '../../markdownlint.config.json' with { type: 'json' };
 import { sortDiagnostics } from './diagnostics.js';
 
-export const DEFAULT_LINT_CONFIG = { default: true };
+// Canonical defaults shared with markdownlint-cli2 via .markdownlint-cli2.jsonc.
+// Per-call config overrides are shallow-merged over these defaults without mutating either.
+// shortcut: shallow freeze covers current primitive rule values; deep-freeze if config gains object rules.
+export const DEFAULT_LINT_CONFIG = Object.freeze({ ...rawLintConfig });
 
 const VALID_SEVERITIES = ['error', 'warning', 'info'];
 
@@ -113,8 +117,12 @@ export function lintMarkdown(markdown, {
   maxLength,
   lintFn = runMarkdownlint,
 } = {}) {
-  const effectiveConfig = config ?? DEFAULT_LINT_CONFIG;
-  const invalid = findInvalidConfig(effectiveConfig);
+  let effectiveConfig = DEFAULT_LINT_CONFIG;
+  let invalid = null;
+  if (config !== DEFAULT_LINT_CONFIG && config !== undefined && config !== null) {
+    invalid = findInvalidConfig(config);
+    if (!invalid) effectiveConfig = { ...DEFAULT_LINT_CONFIG, ...config };
+  }
   if (invalid) {
     return {
       id: 'markdownlint',

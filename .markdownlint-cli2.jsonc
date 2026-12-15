@@ -1,9 +1,8 @@
 {
+  "gitignore": true,
   "ignores": ["e2e/fixtures/**"],
   "config": {
-    // Long lines are intentional in docs/progreso.md and docs/pendientes.md.
-    "MD013": false,
-    // Inline HTML is allowed in project Markdown.
-    "MD033": false
+    // Canonical Markdown lint rules shared with the app.
+    "extends": "./markdownlint.config.json"
   }
 }
