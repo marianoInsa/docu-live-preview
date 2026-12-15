@@ -85,6 +85,7 @@ export function mapTokenLocations(tokens, source, file = null) {
         if (Array.isArray(row)) walkTokens(row, childState, location);
       }
     }
+    if (start === -1) state.cursor = Math.max(state.cursor, childState.cursor);
   }
 
   /**

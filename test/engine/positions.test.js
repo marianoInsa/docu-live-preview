@@ -72,6 +72,50 @@ describe('mapTokenLocations', () => {
     expect(locations.get(listMath)).toEqual({ file: null, line: 4, column: 8 });
   });
 
+  it('advances sibling cursor after prefix-stripped blockquote children', () => {
+    const firstMath = { type: 'mathInline', raw: '$x$' };
+    const secondMath = { type: 'mathInline', raw: '$x$' };
+    const source = '> text\n> $x$\n>\n> $x$';
+    const blockquote = {
+      type: 'blockquote',
+      raw: source,
+      tokens: [
+        { type: 'paragraph', raw: 'text\n$x$', tokens: [{ type: 'text', raw: 'text\n' }, firstMath] },
+        { type: 'space', raw: '\n' },
+        { type: 'paragraph', raw: '$x$', tokens: [secondMath] },
+      ],
+    };
+    const locations = mapTokenLocations([blockquote], source, null);
+
+    expect(locations.get(firstMath)).toEqual({ file: null, line: 2, column: 3 });
+    expect(locations.get(secondMath)).toEqual({ file: null, line: 4, column: 3 });
+  });
+
+  it('advances sibling cursor across raw-less table cells', () => {
+    const cellMath = () => ({ type: 'mathInline', raw: '$x$' });
+    const firstMath = cellMath();
+    const secondMath = cellMath();
+    const source = '| a | b |\n| - | - |\n| $x$ | $x$ |';
+    const table = {
+      type: 'table',
+      raw: source,
+      header: [
+        { text: 'a', tokens: [{ type: 'text', raw: 'a' }] },
+        { text: 'b', tokens: [{ type: 'text', raw: 'b' }] },
+      ],
+      rows: [
+        [
+          { text: '$x$', tokens: [firstMath] },
+          { text: '$x$', tokens: [secondMath] },
+        ],
+      ],
+    };
+    const locations = mapTokenLocations([table], source, null);
+
+    expect(locations.get(firstMath)).toEqual({ file: null, line: 3, column: 3 });
+    expect(locations.get(secondMath)).toEqual({ file: null, line: 3, column: 9 });
+  });
+
   it('falls back to the enclosing block start when a token cannot be located', () => {
     const missing = { type: 'unknown', raw: 'not-in-source' };
     const child = { type: 'mathInline', raw: '$x$' };

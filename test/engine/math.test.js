@@ -113,6 +113,24 @@ describe('math diagnostics', () => {
     expect(alert.diagnostics[0].location).toEqual({ file: null, line: 2, column: 6 });
   });
 
+  it('maps duplicate expressions in separate blockquote paragraphs accurately', () => {
+    const { diagnostics } = render('> text\n> $\\frac{$\n>\n> $\\frac{$');
+
+    expect(diagnostics.map((d) => [d.location.line, d.location.column])).toEqual([
+      [2, 3],
+      [4, 3],
+    ]);
+  });
+
+  it('maps duplicate expressions in table cells accurately', () => {
+    const { diagnostics } = render('| a | b |\n| - | - |\n| $\\frac{$ | $\\frac{$ |');
+
+    expect(diagnostics.map((d) => [d.location.line, d.location.column])).toEqual([
+      [3, 3],
+      [3, 14],
+    ]);
+  });
+
   it('ignores malformed math inside fenced code and reports only real math after it', () => {
     const { diagnostics } = render('```\n$\\frac{$\n```\n\n$\\frac{$');
 
