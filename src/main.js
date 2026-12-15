@@ -128,6 +128,7 @@ const init = () => {
     let scrollBarSync = false;
     let githubMode = false;
     let currentDocId = null;
+    let activeShareHash = null;
     let pendingHeading = null;
     let suppressEditorChange = false;
     let isScrolling = false;
@@ -301,6 +302,11 @@ const init = () => {
             if (currentDocId) {
                 const saved = docStore.save(currentDocId, value);
                 updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
+                if (activeShareHash) {
+                    docStore.setShareHash(currentDocId, null);
+                    activeShareHash = null;
+                    replaceUrlHash(encodeDocHash(currentDocId));
+                }
             }
         });
 
@@ -640,6 +646,7 @@ const init = () => {
     const loadDoc = (doc, { updateHash = true } = {}) => {
         if (!doc) return;
         currentDocId = doc.id;
+        activeShareHash = doc.shareHash || null;
         docStore.setActiveId(doc.id);
         const content = typeof doc.content === 'string' ? doc.content : '';
         presetValue(content);
@@ -711,6 +718,8 @@ const init = () => {
         if (currentDocId) {
             const saved = docStore.save(currentDocId, value);
             updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
+            docStore.setShareHash(currentDocId, null);
+            activeShareHash = null;
             replaceUrlHash(encodeDocHash(currentDocId));
         }
         if (lintTimer) {
@@ -771,6 +780,7 @@ const init = () => {
             try {
                 docStore.save(currentDocId, value);
                 docStore.setShareHash(currentDocId, compressed);
+                activeShareHash = compressed;
             } catch {
                 // metadata persistence is best effort
             }
@@ -1453,7 +1463,12 @@ const init = () => {
             if (parsed.type === 'doc') {
                 if (parsed.id === currentDocId) return;
                 const doc = docStore.get(parsed.id);
-                if (doc) loadDoc(doc, { updateHash: false });
+                if (doc) {
+                    loadDoc(doc, { updateHash: false });
+                    return;
+                }
+                const fallback = docStore.get(docStore.getActiveId()) || docStore.ensureInitialDoc(defaultInput);
+                loadDoc(fallback, { updateHash: true });
                 return;
             }
             if (parsed.type === 'heading') {
