@@ -29,6 +29,10 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    container:
+      # Keep the image version aligned with @playwright/test in package-lock.json.
+      image: mcr.microsoft.com/playwright:v1.66.0-noble
+      options: --user 1001
     env:
       HUSKY: 0
     steps:
@@ -38,7 +42,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
 
   container:
