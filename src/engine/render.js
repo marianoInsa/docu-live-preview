@@ -1,6 +1,7 @@
 import { Marked, Renderer } from 'marked';
-import katex from 'katex';
 import { get as getEmoji } from 'node-emoji';
+import { formatMathError, renderMath } from './math.js';
+import { mapTokenLocations } from './positions.js';
 
 const ALERT_TITLES = {
   note: 'Note',
@@ -86,19 +87,19 @@ function uniqueSlug(slug, used) {
   return candidate;
 }
 
-function renderMath(tex, displayMode) {
-  try {
-    return katex.renderToString(tex, {
-      throwOnError: false,
-      strict: 'ignore',
-      displayMode,
-    });
-  } catch {
-    return escapeHtml(tex);
-  }
+function reportInvalidMath(context, token, error) {
+  const location = context.locations.get(token)
+    || { file: context.file, line: 1, column: 1 };
+  context.diagnostics.push({
+    ruleId: 'katex/invalid-math',
+    severity: 'error',
+    source: 'katex',
+    message: formatMathError(error),
+    location,
+  });
 }
 
-function createMathBlockExtension() {
+function createMathBlockExtension(context) {
   return {
     name: 'mathBlock',
     level: 'block',
@@ -115,12 +116,13 @@ function createMathBlockExtension() {
       return { type: 'mathBlock', raw: match[0], text };
     },
     renderer(token) {
-      return `<div class="math-block">${renderMath(token.text, true)}</div>\n`;
+      const html = renderMath(token.text, true, (error) => reportInvalidMath(context, token, error));
+      return `<div class="math-block">${html}</div>\n`;
     },
   };
 }
 
-function createMathInlineExtension() {
+function createMathInlineExtension(context) {
   return {
     name: 'mathInline',
     level: 'inline',
@@ -160,7 +162,11 @@ function createMathInlineExtension() {
       return undefined;
     },
     renderer(token) {
-      return renderMath(token.text, Boolean(token.display));
+      return renderMath(
+        token.text,
+        Boolean(token.display),
+        (error) => reportInvalidMath(context, token, error),
+      );
     },
   };
 }
@@ -337,24 +343,28 @@ function getPurifier(adapter, headingIds) {
 
 /**
  * @param {string} markdown
- * @param {{ adapter?: any, platform?: string }} [options]
+ * @param {{ adapter?: any, platform?: string, file?: string | null }} [options]
  */
-export function renderMarkdown(markdown, { adapter, platform = 'docu' } = {}) {
+export function renderMarkdown(markdown, { adapter, platform = 'docu', file = null } = {}) {
   const input = typeof markdown === 'string' ? markdown : '';
+  const diagnostics = [];
+  const mathContext = { diagnostics, file, locations: new WeakMap() };
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
     extensions: [
-      createMathBlockExtension(),
-      createMathInlineExtension(),
+      createMathBlockExtension(mathContext),
+      createMathInlineExtension(mathContext),
       createEmojiExtension(),
       createHighlightExtension(),
     ],
   });
+  const tokens = marked.lexer(input);
+  mathContext.locations = mapTokenLocations(tokens, input, file);
   const renderer = new MarkdownRenderer({ githubMode: platform === 'github' });
-  const rawHtml = marked.parse(input, { renderer });
+  const rawHtml = marked.parser(tokens, { ...marked.defaults, renderer });
   const purifier = getPurifier(adapter, renderer.generatedHeadingIds);
   return {
     html: purifier.sanitize(/** @type {string} */ (rawHtml)),
-    diagnostics: [],
+    diagnostics,
   };
 }

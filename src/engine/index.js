@@ -14,8 +14,12 @@ export function createMarkdownEngine({
   const adapter = dom;
 
   return {
-    render(markdown, { platform = defaultPlatform } = {}) {
-      return renderMarkdown(markdown, { adapter, platform });
+    /**
+     * @param {string} markdown
+     * @param {{ platform?: string, file?: string | null }} [options]
+     */
+    render(markdown, { platform = defaultPlatform, file = null } = {}) {
+      return renderMarkdown(markdown, { adapter, platform, file });
     },
     /**
      * @param {string} markdown

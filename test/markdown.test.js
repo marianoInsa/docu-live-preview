@@ -174,6 +174,21 @@ describe('KaTeX math', () => {
     expect(malformed).toContain('math');
   });
 
+  it('returns render diagnostics for malformed math through the engine', () => {
+    const malformed = engine.render('Inline $\\frac{$ math', { file: 'note.md' });
+    expect(malformed.html).toContain('math');
+    expect(malformed.diagnostics).toHaveLength(1);
+    expect(malformed.diagnostics[0]).toMatchObject({
+      ruleId: 'katex/invalid-math',
+      severity: 'error',
+      source: 'katex',
+      location: { file: 'note.md', line: 1, column: 8 },
+    });
+
+    const valid = engine.render('$x^2$');
+    expect(valid.diagnostics).toEqual([]);
+  });
+
   it('retains KaTeX spans and MathML after DOMPurify', () => {
     const html = renderMarkdown('$a^2 + b^2 = c^2$');
     expect(html).toContain('class="katex"');
