@@ -2,6 +2,7 @@ import { Marked, Renderer } from 'marked';
 import { get as getEmoji } from 'node-emoji';
 import { formatMathError, renderMath } from './math.js';
 import { mapTokenLocations } from './positions.js';
+import { checkPlatform, stripStyleAttributes } from './platform.js';
 
 const ALERT_TITLES = {
   note: 'Note',
@@ -253,10 +254,6 @@ function hasInlineContent(tokens) {
   });
 }
 
-function stripStyleAttributes(html) {
-  return html.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, '');
-}
-
 class MarkdownRenderer extends Renderer {
   constructor({ githubMode = false } = {}) {
     super();
@@ -360,6 +357,7 @@ export function renderMarkdown(markdown, { adapter, platform = 'docu', file = nu
   });
   const tokens = marked.lexer(input);
   mathContext.locations = mapTokenLocations(tokens, input, file);
+  diagnostics.push(...checkPlatform(tokens, { platform, locations: mathContext.locations, file }));
   const renderer = new MarkdownRenderer({ githubMode: platform === 'github' });
   const rawHtml = marked.parser(tokens, { ...marked.defaults, renderer });
   const purifier = getPurifier(adapter, renderer.generatedHeadingIds);
