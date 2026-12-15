@@ -19,14 +19,14 @@ import {
 import { copyPreviewToClipboard } from './clipboard.js';
 import { lintMarkdown, toMonacoMarkers } from './linter.js';
 
-const NAMESPACE = 'com.markdownlivepreview';
+const NAMESPACE = 'com.doculivepreview';
 const STORAGE_KEYS = {
     scroll: 'scroll_bar_settings',
     theme: 'theme_settings',
     rtl: 'rtl_settings',
     github: 'github_markdown_settings'
 };
-const BOOT_THEME_KEY = 'com.markdownlivepreview_theme';
+const BOOT_THEME_KEY = 'com.doculivepreview_theme';
 const CONFIRM_RESET_MESSAGE = 'Are you sure you want to reset? Your changes will be lost.';
 const CONFIRM_CLEAR_MESSAGE = 'Are you sure you want to clear this document? Your changes will be lost.';
 const CONFIRM_DELETE_MESSAGE = 'Delete this document?';
@@ -78,7 +78,7 @@ _You **can** combine them_
 
 ## Links
 
-You may be using [Markdown Live Preview](https://markdownlivepreview.com/).
+You may be using [Docu Live Preview](https://docu-live-preview.marianoinsaurralde5.workers.dev/).
 
 ## Blockquotes
 

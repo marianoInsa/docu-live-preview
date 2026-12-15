@@ -25,7 +25,7 @@ test('default template renders preview, footer and links without console errors'
   }));
   expect(github.target).toBe('_blank');
   expect(github.rel).toContain('noopener');
-  expect(github.href).toContain('github.com/tanabe/markdown-live-preview');
+  expect(github.href).toContain('github.com/marianoInsa/docu-live-preview');
 
   const headerCells = await page.locator('#output table tr').first().evaluate((tr) =>
     Array.from(tr.children).map((cell) => ({ text: cell.textContent, align: cell.getAttribute('align') }))

@@ -176,7 +176,7 @@ describe('htmlToMarkdown', () => {
       <h2>Images</h2>
       <p><img title="This is a sample image." alt="This is an alt text." src="image/sample.webp"></p>
       <h2>Links</h2>
-      <p>You may be using <a href="https://markdownlivepreview.com/">Markdown Live Preview</a>.</p>
+      <p>You may be using <a href="https://docu-live-preview.marianoinsaurralde5.workers.dev/">Docu Live Preview</a>.</p>
       <h2>Blockquotes</h2>
       <blockquote>
         <p>Markdown is a lightweight markup language.</p>
@@ -203,7 +203,7 @@ describe('htmlToMarkdown', () => {
     expect(md).toContain('- Item 1\n- Item 2\n- Item 2a\n- Item 2b');
     expect(md).toContain('1. Item 1\n2. Item 2\n3. Item 3\n    1. Item 3a\n    2. Item 3b');
     expect(md).toContain('![This is an alt text.](image/sample.webp "This is a sample image.")');
-    expect(md).toContain('[Markdown Live Preview](https://markdownlivepreview.com/)');
+    expect(md).toContain('[Docu Live Preview](https://docu-live-preview.marianoinsaurralde5.workers.dev/)');
     expect(md).toContain(
       '> Markdown is a lightweight markup language.\n>\n> > Markdown is often used to format readme files.',
     );

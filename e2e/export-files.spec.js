@@ -122,7 +122,7 @@ test('exports a long document to a multi-page PDF', async ({ page }) => {
 
   await waitForExportIdle(page);
   await expect(page.locator('#export-button')).toContainText(/Export/, { timeout: 10000 });
-  expect(await page.title()).toBe('Markdown Live Preview');
+  expect(await page.title()).toBe('Docu Live Preview');
 
   await setEditor(page, '# Alive\n\nStill responsive.');
   await expect(page.locator('#output h1')).toHaveText('Alive');

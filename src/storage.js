@@ -1,7 +1,7 @@
 const LEGACY_KEYS = {
-  'com.markdownlivepreview:last_state': '27cf344e7411b69e8a80b95a99c321e7',
-  'com.markdownlivepreview:scroll_bar_settings': '92b880804fd6f41708de8b8a9d98ac7b',
-  'com.markdownlivepreview:theme_settings': 'ded92d13657bf7ffddf4b18f8c110bed',
+  'com.doculivepreview:last_state': '27cf344e7411b69e8a80b95a99c321e7',
+  'com.doculivepreview:scroll_bar_settings': '92b880804fd6f41708de8b8a9d98ac7b',
+  'com.doculivepreview:theme_settings': 'ded92d13657bf7ffddf4b18f8c110bed',
 };
 
 const storageKey = (namespace, key) => `${namespace}:${key}`;

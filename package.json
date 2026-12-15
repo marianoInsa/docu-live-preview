@@ -1,7 +1,7 @@
 {
-  "name": "markdown-live-preview",
+  "name": "docu-live-preview",
   "version": "1.0.0",
-  "description": "[Markdown Live Preview](https://markdownlivepreview.com/) is a tiny web tool to preview Markdown formatted text.",
+  "description": "Docu Live Preview is a tiny web tool to preview Markdown formatted text.",
   "main": "index.js",
   "scripts": {
     "test": "vitest run",
@@ -25,15 +25,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tanabe/markdown-live-preview.git"
+    "url": "git+https://github.com/marianoInsa/docu-live-preview.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/tanabe/markdown-live-preview/issues"
+    "url": "https://github.com/marianoInsa/docu-live-preview/issues"
   },
-  "homepage": "https://github.com/tanabe/markdown-live-preview#readme",
+  "homepage": "https://github.com/marianoInsa/docu-live-preview#readme",
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",

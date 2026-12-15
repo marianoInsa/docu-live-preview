@@ -10,7 +10,7 @@
     <script>
       (function(){
         try {
-          var BOOT_THEME_KEY = 'com.markdownlivepreview_theme';
+          var BOOT_THEME_KEY = 'com.doculivepreview_theme';
           var raw = localStorage.getItem(BOOT_THEME_KEY);
           var useDark = raw === 'dark';
           document.documentElement.setAttribute('data-theme', useDark ? 'dark' : 'light');
@@ -33,7 +33,7 @@
     <link rel="stylesheet" type="text/css" href="css/style.css?v=cccc7a6cff3c">
     <link rel="icon" type="image/png" href="favicon.png">
     <script type="module" src="/src/main.js?v=1.13.0"></script>
-    <title>Markdown Live Preview</title>
+    <title>Docu Live Preview</title>
 
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-77C1GEG9C8"></script>
@@ -50,7 +50,7 @@
 
     <header>
         <div id="menu-items">
-            <a class="brand" href="/">Markdown Live Preview</a>
+            <a class="brand" href="/">Docu Live Preview</a>
             <div class="toolbar" role="toolbar" aria-label="Editor actions">
                 <div class="toolbar-group">
                     <button type="button" id="open-button" class="toolbar-button">Open</button>
@@ -84,7 +84,7 @@
                 </div>
             </div>
         </div>
-        <div id="github"><a href="https://github.com/tanabe/markdown-live-preview" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository"><img src="image/GitHub-Mark-Light-32px.webp" alt="GitHub repository"></a></div>
+        <div id="github"><a href="https://github.com/marianoInsa/docu-live-preview" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository"><img src="image/GitHub-Mark-Light-32px.webp" alt="GitHub repository"></a></div>
     </header>
 
     <div id="document-tabs" role="tablist" aria-label="Documents">

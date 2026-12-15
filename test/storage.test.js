@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { getItem, setItem, removeItem } from '../src/storage.js';
 
-const NS = 'com.markdownlivepreview';
+const NS = 'com.doculivepreview';
 const LEGACY_LAST_STATE = '27cf344e7411b69e8a80b95a99c321e7';
 const LEGACY_THEME = 'ded92d13657bf7ffddf4b18f8c110bed';
 

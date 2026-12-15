@@ -23,7 +23,7 @@ function createFakeStorage() {
   };
 }
 
-const NS = 'com.markdownlivepreview';
+const NS = 'com.doculivepreview';
 
 function makeStore() {
   const fake = createFakeStorage();
