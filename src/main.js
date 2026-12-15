@@ -4,8 +4,7 @@ import 'katex/dist/katex.min.css';
 import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
-import { renderMarkdown } from './markdown.js';
-import { htmlToMarkdown } from './html-to-markdown.js';
+import { createMarkdownEngine } from './engine/index.js';
 import {
     getDocumentTitle,
     sanitizeFilename,
@@ -17,7 +16,7 @@ import {
     exportPdf
 } from './export.js';
 import { copyPreviewToClipboard } from './clipboard.js';
-import { lintMarkdown, toMonacoMarkers } from './linter.js';
+import { toMonacoMarkers } from './linter.js';
 
 const NAMESPACE = 'com.doculivepreview';
 const STORAGE_KEYS = {
@@ -138,6 +137,7 @@ const init = () => {
     let mermaidRenderVersion = 0;
     let lintTimer = null;
     let exportInProgress = false;
+    const engine = createMarkdownEngine();
 
     const normalizeBoolean = (value, fallback = false) => {
         if (value === true || value === 'true' || value === 1 || value === '1') return true;
@@ -448,7 +448,7 @@ const init = () => {
     const renderPreview = (value) => {
         const output = document.querySelector('#output');
         if (!output) return;
-        output.innerHTML = renderMarkdown(value, { githubMode });
+        output.innerHTML = engine.render(value, { platform: githubMode ? 'github' : 'docu' }).html;
         enhancePreview();
         scheduleMermaidRender();
     };
@@ -463,7 +463,7 @@ const init = () => {
         let markers = [];
         if (text.trim() !== '' && text.length <= LINT_MAX_CHARS) {
             try {
-                markers = toMonacoMarkers(lintMarkdown(text), monaco);
+                markers = toMonacoMarkers(engine.lint(text), monaco);
             } catch {
                 markers = [];
             }
@@ -1046,7 +1046,7 @@ const init = () => {
                 let newFilename = fileName;
                 if (isHtmlFile) {
                     try {
-                        markdown = htmlToMarkdown(content);
+                        markdown = engine.htmlToMarkdown(content);
                     } catch {
                         window.alert('Unable to convert this HTML file. Please try again.');
                         return;
@@ -1114,7 +1114,7 @@ const init = () => {
                 }
                 let markdown = '';
                 try {
-                    markdown = htmlToMarkdown(html);
+                    markdown = engine.htmlToMarkdown(html);
                 } catch {
                     markdown = '';
                 }

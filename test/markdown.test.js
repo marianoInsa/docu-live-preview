@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { renderMarkdown, slugifyHeading } from '../src/markdown.js';
+import { createMarkdownEngine } from '../src/engine/index.js';
+import { slugifyHeading } from '../src/engine/render.js';
+
+const engine = createMarkdownEngine();
+const renderMarkdown = (markdown, options = {}) => engine.render(markdown, options).html;
 
 function toDom(html) {
   const container = document.createElement('div');
@@ -377,7 +381,7 @@ describe('githubMode raw HTML handling', () => {
   });
 
   it('github mode strips style attributes', () => {
-    const html = renderMarkdown(htmlInput, { githubMode: true });
+    const html = renderMarkdown(htmlInput, { platform: 'github' });
     const p = toDom(html).querySelector('p');
     expect(p).not.toBeNull();
     expect(p.textContent).toBe('hi');
@@ -393,8 +397,8 @@ describe('githubMode raw HTML handling', () => {
       '[bad link](javascript:alert(1))',
     ].join('\n\n');
 
-    for (const githubMode of [false, true]) {
-      const html = renderMarkdown(attack, { githubMode });
+    for (const platform of ['docu', 'github']) {
+      const html = renderMarkdown(attack, { platform });
       const dom = toDom(html);
       expect(dom.querySelector('script')).toBeNull();
       expect(html).not.toContain('onerror');
@@ -408,7 +412,7 @@ describe('githubMode raw HTML handling', () => {
   });
 
   it('github mode keeps KaTeX styles while stripping raw HTML styles', () => {
-    const html = renderMarkdown('$x^2$', { githubMode: true });
+    const html = renderMarkdown('$x^2$', { platform: 'github' });
     const dom = toDom(html);
     const katex = dom.querySelector('.katex');
     expect(katex).not.toBeNull();

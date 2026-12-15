@@ -1,5 +1,4 @@
 import { Marked, Renderer } from 'marked';
-import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { get as getEmoji } from 'node-emoji';
 
@@ -317,7 +316,30 @@ class MarkdownRenderer extends Renderer {
   }
 }
 
-export function renderMarkdown(markdown, { githubMode = false } = {}) {
+const hookedPurifiers = new WeakSet();
+let generatedHeadingIds = new Set();
+
+function getPurifier(adapter, headingIds) {
+  const purifier = adapter.createPurifier();
+  generatedHeadingIds = headingIds;
+  if (!hookedPurifiers.has(purifier)) {
+    // DOMPurify strips id/name values that match document properties (e.g. "title").
+    // Keep ids we generated for headings so internal links still resolve.
+    purifier.addHook('uponSanitizeAttribute', (node, data) => {
+      if (data.attrName !== 'id' || !generatedHeadingIds.has(data.attrValue)) return;
+      const tagName = (node.tagName || node.nodeName || '').toLowerCase();
+      if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
+    });
+    hookedPurifiers.add(purifier);
+  }
+  return purifier;
+}
+
+/**
+ * @param {string} markdown
+ * @param {{ adapter?: any, platform?: string }} [options]
+ */
+export function renderMarkdown(markdown, { adapter, platform = 'docu' } = {}) {
   const input = typeof markdown === 'string' ? markdown : '';
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
@@ -328,15 +350,11 @@ export function renderMarkdown(markdown, { githubMode = false } = {}) {
       createHighlightExtension(),
     ],
   });
-  const renderer = new MarkdownRenderer({ githubMode });
+  const renderer = new MarkdownRenderer({ githubMode: platform === 'github' });
   const rawHtml = marked.parse(input, { renderer });
-  const purifier = typeof window !== 'undefined' ? DOMPurify(window) : DOMPurify;
-  // DOMPurify strips id/name values that match document properties (e.g. "title").
-  // Keep ids we generated for headings so internal links still resolve.
-  purifier.addHook('uponSanitizeAttribute', (node, data) => {
-    if (data.attrName !== 'id' || !renderer.generatedHeadingIds.has(data.attrValue)) return;
-    const tagName = (node.tagName || node.nodeName || '').toLowerCase();
-    if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
-  });
-  return purifier.sanitize(/** @type {string} */ (rawHtml));
+  const purifier = getPurifier(adapter, renderer.generatedHeadingIds);
+  return {
+    html: purifier.sanitize(/** @type {string} */ (rawHtml)),
+    diagnostics: [],
+  };
 }

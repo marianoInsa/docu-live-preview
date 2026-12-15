@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { htmlToMarkdown } from '../src/html-to-markdown.js';
+import { createMarkdownEngine } from '../src/engine/index.js';
+
+const engine = createMarkdownEngine();
+const htmlToMarkdown = (html) => engine.htmlToMarkdown(html);
 
 describe('htmlToMarkdown', () => {
   it('returns empty string for empty or blank input', () => {
