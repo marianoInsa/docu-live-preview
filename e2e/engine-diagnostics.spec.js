@@ -1,0 +1,172 @@
+import { test, expect } from '@playwright/test';
+import {
+  grantClipboard,
+  gotoApp,
+  setEditor,
+  setEditorViaClipboard,
+  wirePage,
+} from './helpers.js';
+
+test.beforeEach(async ({ page }) => {
+  await grantClipboard(page);
+});
+
+const status = (page) => page.locator('#validation-status');
+
+const squigglyCount = (page) =>
+  page.evaluate(() => document.querySelectorAll('.monaco-editor [class*="squiggly"]').length);
+
+const readHoverText = (page) =>
+  page.evaluate(() => {
+    return Array.from(document.querySelectorAll('.monaco-hover'))
+      .map((hover) => {
+        const style = getComputedStyle(hover);
+        if (style.display === 'none' || style.visibility === 'hidden') return '';
+        return hover instanceof HTMLElement ? hover.innerText : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  });
+
+async function hoverLineForMarker(page, lineIndex, pattern) {
+  const line = page.locator('.monaco-editor .view-lines .view-line').nth(lineIndex);
+  const box = await line.boundingBox();
+  expect(box, `expected visible editor line ${lineIndex}`).not.toBeNull();
+  const width = box.width;
+  const offsets = [...new Set([8, 18, 32, 48, 68, 92, Math.min(width - 4, 160)].filter(
+    (offset) => offset >= 0 && offset <= width + 4
+  ))];
+  let last = '';
+  for (const offset of offsets) {
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(40);
+    await page.mouse.move(box.x + offset, box.y + box.height / 2);
+    try {
+      await expect.poll(() => readHoverText(page), { timeout: 900 }).toMatch(pattern);
+      last = await readHoverText(page);
+      return last;
+    } catch {
+      last = await readHoverText(page);
+    }
+  }
+  return last;
+}
+
+test('linter findings show markers and status; clean document hides status', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  const lintMd = '# Lint Sample   \n\n\n\nText with trailing spaces   \n\n\nSecond paragraph.\n';
+  await setEditor(page, lintMd);
+
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBeGreaterThan(0);
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveAttribute('role', 'status');
+  await expect(status(page)).toHaveAttribute('aria-live', 'polite');
+  await expect(status(page)).toHaveText(/\d+ problems?/);
+  await expect(status(page)).toHaveClass(/validation-status-findings/);
+
+  await setEditor(page, '# Clean\n\nPlain paragraph.\n');
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBe(0);
+  await expect(status(page)).toBeHidden();
+  await expect(status(page)).toHaveText('');
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('invalid math shows a KaTeX marker and problem status', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  await setEditor(page, '# Bad Math\n\n$\\frac{$\n');
+
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText('1 problem');
+  await expect(status(page)).toHaveClass(/validation-status-findings/);
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBeGreaterThan(0);
+
+  const hover = await hoverLineForMarker(page, 2, /katex\/invalid-math|KaTeX|ParseError|Expected/i);
+  expect(hover).toMatch(/katex\/invalid-math|KaTeX|ParseError|Expected/i);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('GitHub Markdown highlight shows platform diagnostic after toggling', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  await setEditor(page, '# Highlight\n\n==x==\n');
+  await expect(status(page)).toBeHidden();
+
+  await page.locator('#github-markdown-checkbox').check();
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText('1 problem');
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBeGreaterThan(0);
+
+  const hover = await hoverLineForMarker(
+    page,
+    2,
+    /platform\/github\/highlight-unsupported|GitHub Markdown does not support/i
+  );
+  expect(hover).toMatch(/platform\/github\/highlight-unsupported|GitHub Markdown does not support/i);
+
+  await page.locator('#github-markdown-checkbox').uncheck();
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBe(0);
+  await expect(status(page)).toBeHidden();
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('broken Mermaid fence shows a Mermaid diagnostic asynchronously', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  const md = [
+    '# Broken Mermaid',
+    '',
+    '```mermaid',
+    'graph TD',
+    'A-->',
+    '```',
+    '',
+  ].join('\n');
+  await setEditor(page, md);
+
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText('1 problem');
+  await expect.poll(() => squigglyCount(page), { timeout: 15000 }).toBeGreaterThan(0);
+
+  const hover = await hoverLineForMarker(
+    page,
+    4,
+    /mermaid\/syntax-error|Syntax error|Parse error|Expecting/i
+  );
+  expect(hover).toMatch(/mermaid\/syntax-error|Syntax error|Parse error|Expecting/i);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('documents over 100k characters show visible incomplete validation status', async ({ page }) => {
+  test.setTimeout(120000);
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  const large = `# Large Document\n\n${'Lorem ipsum dolor sit amet. '.repeat(4000)}`;
+  expect(large.length).toBeGreaterThan(100000);
+
+  await setEditorViaClipboard(page, large);
+
+  await expect(status(page)).toBeVisible({ timeout: 30000 });
+  await expect(status(page)).toHaveText(
+    'Validation incomplete: Markdown lint skipped for documents over 100,000 characters.',
+    { timeout: 30000 }
+  );
+  await expect(status(page)).toHaveClass(/validation-status-incomplete/);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});

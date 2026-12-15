@@ -20,6 +20,15 @@
   --header-control-hover: rgb(240 246 252 / 16%);
   --header-control-border: rgb(240 246 252 / 20%);
   --shadow: 0 8px 24px rgb(140 149 159 / 24%);
+  --status-findings-bg: #fff8c5;
+  --status-findings-text: #7d4e00;
+  --status-findings-border: #d4a72c;
+  --status-incomplete-bg: #ddf4ff;
+  --status-incomplete-text: #0a3069;
+  --status-incomplete-border: #54aeff;
+  --status-error-bg: #ffebe9;
+  --status-error-text: #82071e;
+  --status-error-border: #ff8182;
 }
 
 [data-theme="dark"] {
@@ -44,6 +53,15 @@
   --header-control-hover: rgb(230 237 243 / 14%);
   --header-control-border: rgb(230 237 243 / 16%);
   --shadow: 0 8px 24px rgb(1 4 9 / 50%);
+  --status-findings-bg: #3b2e00;
+  --status-findings-text: #e3b341;
+  --status-findings-border: #9e6a03;
+  --status-incomplete-bg: #121d2f;
+  --status-incomplete-text: #79c0ff;
+  --status-incomplete-border: #1f6feb;
+  --status-error-bg: #3c1618;
+  --status-error-text: #ffa198;
+  --status-error-border: #f85149;
 }
 
 *,
@@ -399,6 +417,38 @@ footer,
   line-height: 1.4;
 }
 
+.validation-status {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.validation-status[hidden] {
+  display: none;
+}
+
+.validation-status-findings {
+  border-bottom-color: var(--status-findings-border);
+  background-color: var(--status-findings-bg);
+  color: var(--status-findings-text);
+}
+
+.validation-status-incomplete {
+  border-bottom-color: var(--status-incomplete-border);
+  background-color: var(--status-incomplete-bg);
+  color: var(--status-incomplete-text);
+}
+
+.validation-status-error {
+  border-bottom-color: var(--status-error-border);
+  background-color: var(--status-error-bg);
+  color: var(--status-error-text);
+}
+
 #container {
   flex: 1 1 auto;
   min-width: 0;
@@ -746,6 +796,7 @@ footer,
   footer,
   #footer,
   #document-tabs,
+  #validation-status,
   #edit,
   #split-divider {
     display: none !important;
@@ -972,6 +1023,10 @@ footer,
     padding: 6px 8px;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-x: contain;
+  }
+
+  .validation-status {
+    padding: 4px 8px;
   }
 
   .doc-tab,
