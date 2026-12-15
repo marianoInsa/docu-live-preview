@@ -33,6 +33,12 @@ docker build -t markdown-live-preview .
 docker run -p 8080:80 markdown-live-preview
 ```
 
+## Cloudflare Deploy
+
+Published as a static site on Cloudflare Workers:
+
+<https://markdown-live-preview.marianoinsaurralde5.workers.dev>
+
 ## License
 
 See the [LICENSE](https://github.com/tanabe/markdown-live-preview/blob/master/LICENSE) file in this repo.
