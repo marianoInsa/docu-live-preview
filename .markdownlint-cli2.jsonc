@@ -1,4 +1,5 @@
 {
+  "ignores": ["e2e/fixtures/**"],
   "config": {
     // Long lines are intentional in docs/progreso.md and docs/pendientes.md.
     "MD013": false,
