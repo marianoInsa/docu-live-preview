@@ -1,6 +1,6 @@
-# Markdown Live Preview
+# Docu Live Preview
 
-[Markdown Live Preview](https://markdownlivepreview.com/) is a tiny web tool to preview Markdown formatted text.
+[Docu Live Preview](https://docu-live-preview.marianoinsaurralde5.workers.dev/) is a tiny web tool to preview Markdown formatted text.
 
 ## Setup
 
@@ -29,16 +29,16 @@ npm test
 ## Docker / Self-hosting
 
 ```bash
-docker build -t markdown-live-preview .
-docker run -p 8080:80 markdown-live-preview
+docker build -t docu-live-preview .
+docker run -p 8080:80 docu-live-preview
 ```
 
 ## Cloudflare Deploy
 
 Published as a static site on Cloudflare Workers:
 
-<https://markdown-live-preview.marianoinsaurralde5.workers.dev>
+<https://docu-live-preview.marianoinsaurralde5.workers.dev>
 
 ## License
 
-See the [LICENSE](https://github.com/tanabe/markdown-live-preview/blob/master/LICENSE) file in this repo.
+See the [LICENSE](LICENSE) file in this repo.
