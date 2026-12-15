@@ -1,5 +1,5 @@
 {
-	"name": "markdown-live-preview",
+	"name": "docu-live-preview",
 	"compatibility_date": "2026-12-15",
 	"assets": {
 		"directory": "./dist",

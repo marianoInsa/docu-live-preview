@@ -68,19 +68,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build --build-arg COMMIT_SHA=${{ github.sha }} -t markdown-live-preview:ci .
+      - run: docker build --build-arg COMMIT_SHA=${{ github.sha }} -t docu-live-preview:ci .
       - name: Smoke test container
         shell: bash
         run: |
           set -euo pipefail
-          docker run -d -p 8080:80 --name mlp-ci markdown-live-preview:ci
+          docker run -d -p 8080:80 --name dlp-ci docu-live-preview:ci
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/ >/dev/null; then
               break
             fi
             if [ "$i" -eq 30 ]; then
               echo "Container did not become ready" >&2
-              docker logs mlp-ci >&2
+              docker logs dlp-ci >&2
               exit 1
             fi
             sleep 1
@@ -92,4 +92,4 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/css/style.css)" = "200"
       - name: Stop container
         if: always()
-        run: docker rm -f mlp-ci || true
+        run: docker rm -f dlp-ci || true
