@@ -62,7 +62,7 @@ describe('copyPreviewToClipboard', () => {
         this.items = items;
       }
     }
-    globalThis.ClipboardItem = FakeClipboardItem;
+    globalThis.ClipboardItem = /** @type {any} */ (FakeClipboardItem);
     const write = vi.fn(async (items) => {
       captured.push(...items);
     });
@@ -92,11 +92,11 @@ describe('copyPreviewToClipboard', () => {
         this.items = items;
       }
     }
-    globalThis.ClipboardItem = FakeClipboardItem;
+    globalThis.ClipboardItem = /** @type {any} */ (FakeClipboardItem);
     const write = vi.fn(async () => {
       throw new Error('NotAllowedError');
     });
-    const writeText = vi.fn(async () => {});
+    const writeText = vi.fn(async (_text) => {});
     vi.stubGlobal('navigator', { clipboard: { write, writeText } });
 
     expect(await copyPreviewToClipboard(output)).toBe(true);
@@ -120,7 +120,7 @@ describe('copyPreviewToClipboard', () => {
         this.items = items;
       }
     }
-    globalThis.ClipboardItem = FakeClipboardItem;
+    globalThis.ClipboardItem = /** @type {any} */ (FakeClipboardItem);
     const write = vi.fn(async () => {
       throw new Error('write failed');
     });

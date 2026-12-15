@@ -333,7 +333,7 @@ describe('task lists', () => {
     expect(ul).not.toBeNull();
     const items = [...ul.querySelectorAll('li.task-list-item')];
     expect(items.length).toBe(2);
-    const inputs = [...ul.querySelectorAll('input.task-list-item-checkbox')];
+    const inputs = /** @type {HTMLInputElement[]} */ ([...ul.querySelectorAll('input.task-list-item-checkbox')]);
     expect(inputs.length).toBe(2);
     for (const input of inputs) {
       expect(input.type).toBe('checkbox');

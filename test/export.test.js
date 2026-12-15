@@ -112,7 +112,7 @@ describe('buildDocHtml', () => {
 
 describe('collectDocumentStyles', () => {
   it('collects rules and style tags, rewrites relative urls, skips inaccessible sheets', () => {
-    const fakeDoc = {
+    const fakeDoc = /** @type {any} */ ({
       baseURI: 'https://example.com/app/page.html',
       styleSheets: [
         {
@@ -130,7 +130,7 @@ describe('collectDocumentStyles', () => {
         },
       ],
       querySelectorAll: () => [{ textContent: '.d { background: url(../d.png); }' }],
-    };
+    });
     const css = collectDocumentStyles(fakeDoc);
     expect(css).toContain('url("https://example.com/app/css/img/bg.png")');
     expect(css).toContain('url(data:image/png;base64,AAAA)');

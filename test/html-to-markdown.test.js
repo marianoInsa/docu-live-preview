@@ -131,7 +131,7 @@ describe('htmlToMarkdown', () => {
 
   it('parses untrusted HTML inertly via DOMParser without leaking handlers or scripts', () => {
     const spy = vi.spyOn(DOMParser.prototype, 'parseFromString');
-    window.__xssFired = false;
+    /** @type {any} */ (window).__xssFired = false;
     try {
       const html = '<p onclick="window.__xssFired = true">Safe</p>'
         + '<img src="x.png" onerror="window.__xssFired = true">'
@@ -140,11 +140,11 @@ describe('htmlToMarkdown', () => {
       const md = htmlToMarkdown(html);
       expect(md).toBe('Safe\n\n![](x.png)\n');
       expect(md).not.toMatch(/onerror|onclick|onload|alert|script/i);
-      expect(window.__xssFired).toBe(false);
+      expect(/** @type {any} */ (window).__xssFired).toBe(false);
       expect(spy).toHaveBeenCalledWith(html, 'text/html');
     } finally {
       spy.mockRestore();
-      delete window.__xssFired;
+      delete /** @type {any} */ (window).__xssFired;
     }
   });
 
