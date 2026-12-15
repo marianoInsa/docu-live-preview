@@ -72,3 +72,4 @@ node_modules/
 
 # OpenCode runtime state
 .opencode/runtime/
+.playwright-mcp/
