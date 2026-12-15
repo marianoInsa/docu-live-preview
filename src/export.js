@@ -178,7 +178,7 @@ ${bodyHtml || ''}
 </html>`;
 }
 
-export function exportDoc({ bodyHtml, title, styles }) {
+export function exportDoc({ bodyHtml, title, styles = undefined }) {
   const resolvedStyles =
     styles !== undefined
       ? styles
@@ -288,7 +288,7 @@ function defaultMeasure(el) {
   try {
     style = view?.getComputedStyle ? view.getComputedStyle(el) : null;
   } catch {
-    style = null;
+    // keep null when computed style is unavailable
   }
   const marginTop = parseFloat(style?.marginTop) || 0;
   const marginBottom = parseFloat(style?.marginBottom) || 0;
@@ -467,7 +467,7 @@ function splitPre(pre, maxHeight, measure) {
 
 function splitTallElement(el, maxHeight, measure, doc) {
   const tag = tagNameOf(el);
-  let chunks = null;
+  let chunks;
   if (tag === 'ul' || tag === 'ol') chunks = splitList(el, maxHeight, measure);
   else if (tag === 'table') chunks = splitTable(el, maxHeight, measure);
   else if (tag === 'pre') chunks = splitPre(el, maxHeight, measure);
@@ -601,7 +601,7 @@ async function waitForFonts(doc) {
 }
 
 function waitForImage(img, timeoutMs = 5000) {
-  return new Promise((resolve) => {
+  return /** @type {Promise<void>} */ (new Promise((resolve) => {
     let done = false;
     const finish = () => {
       if (done) return;
@@ -627,10 +627,10 @@ function waitForImage(img, timeoutMs = 5000) {
     }
     img.addEventListener('load', onLoad);
     img.addEventListener('error', onError);
-  });
+  }));
 }
 
-async function waitForImages(root, doc) {
+async function waitForImages(root, _doc) {
   const images = Array.from(root.querySelectorAll('img'));
   await Promise.all(images.map((img) => waitForImage(img, 5000)));
 }
@@ -665,7 +665,9 @@ export async function exportPdf({ sourceEl, title, onProgress }) {
     import('jspdf'),
     import('html2canvas'),
   ]);
-  const html2canvas = html2canvasModule.default || html2canvasModule;
+  const html2canvas = /** @type {(el: HTMLElement, options?: object) => Promise<HTMLCanvasElement>} */ (
+    html2canvasModule.default || html2canvasModule
+  );
 
   const measureEl = doc.createElement('div');
   measureEl.className = 'markdown-body';

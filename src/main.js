@@ -139,8 +139,6 @@ const init = () => {
     let lintTimer = null;
     let exportInProgress = false;
 
-    const $ = (selector) => document.querySelector(selector);
-
     const normalizeBoolean = (value, fallback = false) => {
         if (value === true || value === 'true' || value === 1 || value === '1') return true;
         if (value === false || value === 'false' || value === 0 || value === '0') return false;
@@ -235,7 +233,7 @@ const init = () => {
         textarea.style.opacity = '0';
         document.body.appendChild(textarea);
         textarea.select();
-        let copied = false;
+        let copied;
         try {
             copied = document.execCommand('copy');
         } catch {
@@ -269,7 +267,7 @@ const init = () => {
 
     self.MonacoEnvironment = {
         getWorker() {
-            return new Proxy({}, { get: () => () => {} });
+            return /** @type {any} */ (new Proxy({}, { get: () => () => {} }));
         }
     };
 
@@ -334,13 +332,13 @@ const init = () => {
     // ----- mermaid -----
 
     const configureMermaid = (theme) => {
-        mermaid.initialize({
+        mermaid.initialize(/** @type {any} */ ({
             startOnLoad: false,
             securityLevel: 'strict',
             theme,
             suppressErrorRendering: true,
             parseError: () => {}
-        });
+        }));
     };
 
     const showMermaidError = (element, error) => {
@@ -369,7 +367,7 @@ const init = () => {
         const version = ++mermaidRenderVersion;
         configureMermaid(theme);
 
-        const elements = Array.from(outputElement.querySelectorAll('.mermaid'));
+        const elements = /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')));
         for (const [index, element] of elements.entries()) {
             if (version !== mermaidRenderVersion) {
                 return;
@@ -514,6 +512,7 @@ const init = () => {
         return null;
     };
 
+    /** @param {string} id @param {ScrollBehavior} [behavior] */
     const scrollToHeading = (id, behavior = 'smooth') => {
         const preview = document.querySelector('#preview');
         const target = findOutputElementById(id);
@@ -559,7 +558,7 @@ const init = () => {
     const updateActiveTabTitle = (title) => {
         const container = document.querySelector('#document-tabs');
         if (!container || !currentDocId) return;
-        const tabs = container.querySelectorAll('.doc-tab');
+        const tabs = /** @type {NodeListOf<HTMLElement>} */ (container.querySelectorAll('.doc-tab'));
         for (const tab of tabs) {
             if (tab.dataset.id !== currentDocId) continue;
             const titleElement = tab.querySelector('.doc-tab-title');
@@ -825,7 +824,7 @@ const init = () => {
     };
 
     const initThemeToggle = (settings) => {
-        const checkbox = document.querySelector('#theme-checkbox');
+        const checkbox = /** @type {HTMLInputElement | null} */ (document.querySelector('#theme-checkbox'));
         if (!checkbox) return;
         checkbox.checked = settings;
         setTheme(settings);
@@ -836,7 +835,7 @@ const init = () => {
         setPreviewCss(settings).catch(() => {});
 
         checkbox.addEventListener('change', (event) => {
-            const checked = event.currentTarget.checked;
+            const checked = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
             setTheme(checked);
             saveThemeSettings(checked);
             setPreviewCss(checked).catch(() => {});
@@ -848,12 +847,12 @@ const init = () => {
     };
 
     const initScrollBarSync = (settings) => {
-        const checkbox = document.querySelector('#sync-scroll-checkbox');
+        const checkbox = /** @type {HTMLInputElement | null} */ (document.querySelector('#sync-scroll-checkbox'));
         if (!checkbox) return;
         checkbox.checked = settings;
         scrollBarSync = settings;
         checkbox.addEventListener('change', (event) => {
-            scrollBarSync = event.currentTarget.checked;
+            scrollBarSync = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
             saveSetting(STORAGE_KEYS.scroll, scrollBarSync);
         });
     };
@@ -864,24 +863,24 @@ const init = () => {
     };
 
     const initRtlToggle = (settings) => {
-        const checkbox = document.querySelector('#rtl-checkbox');
+        const checkbox = /** @type {HTMLInputElement | null} */ (document.querySelector('#rtl-checkbox'));
         if (!checkbox) return;
         checkbox.checked = settings;
         applyRtl(settings);
         checkbox.addEventListener('change', (event) => {
-            const checked = event.currentTarget.checked;
+            const checked = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
             applyRtl(checked);
             saveSetting(STORAGE_KEYS.rtl, checked);
         });
     };
 
     const initGithubMarkdownToggle = (settings) => {
-        const checkbox = document.querySelector('#github-markdown-checkbox');
+        const checkbox = /** @type {HTMLInputElement | null} */ (document.querySelector('#github-markdown-checkbox'));
         if (!checkbox) return;
         githubMode = settings;
         checkbox.checked = settings;
         checkbox.addEventListener('change', (event) => {
-            githubMode = event.currentTarget.checked;
+            githubMode = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
             saveSetting(STORAGE_KEYS.github, githubMode);
             if (editor) {
                 const value = editor.getValue();
@@ -1016,8 +1015,8 @@ const init = () => {
     const looksLikeHtml = (text) => typeof text === 'string' && /<[a-z!/][^>]*>/i.test(text);
 
     const setupOpenButton = () => {
-        const button = document.querySelector('#open-button');
-        const input = document.querySelector('#open-file-input');
+        const button = /** @type {HTMLButtonElement | null} */ (document.querySelector('#open-button'));
+        const input = /** @type {HTMLInputElement | null} */ (document.querySelector('#open-file-input'));
         if (!button || !input) return;
 
         button.addEventListener('click', () => {
@@ -1064,7 +1063,7 @@ const init = () => {
     };
 
     const setupHtmlToMarkdownButton = () => {
-        const button = document.querySelector('#html-to-markdown-button');
+        const button = /** @type {HTMLButtonElement | null} */ (document.querySelector('#html-to-markdown-button'));
         if (!button) return;
         button.title = 'Convert HTML from clipboard to Markdown';
         button.addEventListener('click', async () => {
@@ -1194,7 +1193,7 @@ const init = () => {
 
     const closeExportMenu = (restoreFocus = false) => {
         const menu = document.querySelector('#export-menu');
-        const trigger = document.querySelector('#export-button');
+        const trigger = /** @type {HTMLButtonElement | null} */ (document.querySelector('#export-button'));
         if (!menu) return;
         menu.classList.remove('open');
         if (trigger) {
@@ -1271,8 +1270,10 @@ const init = () => {
 
     const runExport = async (progressLabel, task) => {
         if (exportInProgress) return false;
-        const trigger = document.querySelector('#export-button');
-        const items = Array.from(document.querySelectorAll('#export-html, #export-doc, #export-pdf'));
+        const trigger = /** @type {HTMLButtonElement | null} */ (document.querySelector('#export-button'));
+        const items = /** @type {HTMLButtonElement[]} */ (
+            Array.from(document.querySelectorAll('#export-html, #export-doc, #export-pdf'))
+        );
         const baseLabel = trigger ? (trigger.dataset.label || trigger.textContent || 'Export') : 'Export';
         if (trigger) {
             clearButtonFlash(trigger);
@@ -1408,7 +1409,7 @@ const init = () => {
         const output = document.querySelector('#output');
         if (!output) return;
         output.addEventListener('click', (event) => {
-            const target = event.target;
+            const target = /** @type {Element | null} */ (event.target);
             const link = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
             if (!link || !output.contains(link)) return;
             const href = link.getAttribute('href');

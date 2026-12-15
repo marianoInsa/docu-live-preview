@@ -23,6 +23,7 @@ const formatTitle = (title) => (title ? ` "${title.replace(/"/g, '\\"')}"` : '')
 function inlineCode(raw) {
   const content = String(raw ?? '').replace(/\r\n?/g, '\n').replace(/\n/g, ' ');
   if (!content) return '``';
+  /** @type {string[]} */
   const runs = content.match(/`+/g) || [];
   const maxRun = runs.reduce((max, run) => Math.max(max, run.length), 0);
   const fence = '`'.repeat(maxRun + 1);

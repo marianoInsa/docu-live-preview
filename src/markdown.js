@@ -338,5 +338,5 @@ export function renderMarkdown(markdown, { githubMode = false } = {}) {
     const tagName = (node.tagName || node.nodeName || '').toLowerCase();
     if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
   });
-  return purifier.sanitize(rawHtml);
+  return purifier.sanitize(/** @type {string} */ (rawHtml));
 }
