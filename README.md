@@ -39,6 +39,10 @@ Published as a static site on Cloudflare Workers:
 
 <https://docu-live-preview.marianoinsaurralde5.workers.dev>
 
+## Engine documentation
+
+See [docs/engine.md](docs/engine.md) for the Markdown engine contracts, diagnostic schema, platform profiles, lint configuration, and validation limits.
+
 ## License
 
 See the [LICENSE](LICENSE) file in this repo.
