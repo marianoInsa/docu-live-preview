@@ -338,14 +338,7 @@ function getPurifier(adapter, headingIds) {
   return purifier;
 }
 
-/**
- * @param {string} markdown
- * @param {{ adapter?: any, platform?: string, file?: string | null }} [options]
- */
-export function renderMarkdown(markdown, { adapter, platform = 'docu', file = null } = {}) {
-  const input = typeof markdown === 'string' ? markdown : '';
-  const diagnostics = [];
-  const mathContext = { diagnostics, file, locations: new WeakMap() };
+function createMarked(mathContext) {
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
     extensions: [
@@ -355,6 +348,32 @@ export function renderMarkdown(markdown, { adapter, platform = 'docu', file = nu
       createHighlightExtension(),
     ],
   });
+  return marked;
+}
+
+/**
+ * Lexes Markdown with the same extensions used for rendering and maps token locations.
+ * @param {string} markdown
+ * @param {{ file?: string | null, diagnostics?: any[] }} [options]
+ */
+export function lexMarkdown(markdown, { file = null, diagnostics = [] } = {}) {
+  const input = typeof markdown === 'string' ? markdown : '';
+  const mathContext = { diagnostics, file, locations: new WeakMap() };
+  const marked = createMarked(mathContext);
+  const tokens = marked.lexer(input);
+  const locations = mapTokenLocations(tokens, input, file);
+  return { tokens, locations };
+}
+
+/**
+ * @param {string} markdown
+ * @param {{ adapter?: any, platform?: string, file?: string | null }} [options]
+ */
+export function renderMarkdown(markdown, { adapter, platform = 'docu', file = null } = {}) {
+  const input = typeof markdown === 'string' ? markdown : '';
+  const diagnostics = [];
+  const mathContext = { diagnostics, file, locations: new WeakMap() };
+  const marked = createMarked(mathContext);
   const tokens = marked.lexer(input);
   mathContext.locations = mapTokenLocations(tokens, input, file);
   diagnostics.push(...checkPlatform(tokens, { platform, locations: mathContext.locations, file }));
