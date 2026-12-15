@@ -63,11 +63,13 @@ describe('Node runtime', () => {
     const engine = createNodeEngine();
     const results = engine.lint('# A\n\nText \n');
 
-    expect(Array.isArray(results)).toBe(true);
-    expect(results.some((result) => result.ruleNames?.[0] === 'MD009')).toBe(true);
+    expect(results.id).toBe('markdownlint');
+    expect(results.status).toBe('findings');
+    expect(results.diagnostics.some((result) => result.ruleId === 'MD009')).toBe(true);
 
     const custom = createNodeEngine({ lintConfig: { default: true, MD009: false } });
-    expect(custom.lint('# A\n\nText \n').some((result) => result.ruleNames?.[0] === 'MD009')).toBe(false);
+    expect(custom.lint('# A\n\nText \n').diagnostics.some((result) => result.ruleId === 'MD009'))
+      .toBe(false);
   });
 
   it('installs the sanitizer hook once across repeated renders', async () => {
@@ -108,7 +110,7 @@ describe('Node runtime', () => {
     const engine = createMarkdownEngine();
 
     const results = engine.lint('# A\n\nText \n');
-    expect(results.some((result) => result.ruleNames?.[0] === 'MD009')).toBe(true);
+    expect(results.diagnostics.some((result) => result.ruleId === 'MD009')).toBe(true);
 
     const renderError = captureError(() => engine.render('# Hi'));
     expect(renderError).toBeInstanceOf(Error);

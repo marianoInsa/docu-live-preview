@@ -16,7 +16,7 @@ import {
     exportPdf
 } from './export.js';
 import { copyPreviewToClipboard } from './clipboard.js';
-import { toMonacoMarkers } from './linter.js';
+import { toMonacoMarkers } from './engine/diagnostics.js';
 
 const NAMESPACE = 'com.doculivepreview';
 const STORAGE_KEYS = {
@@ -463,7 +463,7 @@ const init = () => {
         let markers = [];
         if (text.trim() !== '' && text.length <= LINT_MAX_CHARS) {
             try {
-                markers = toMonacoMarkers(engine.lint(text), monaco);
+                markers = toMonacoMarkers(engine.lint(text).diagnostics, monaco);
             } catch {
                 markers = [];
             }

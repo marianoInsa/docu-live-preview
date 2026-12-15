@@ -61,8 +61,8 @@ describe('browser runtime', () => {
     expect(engine.htmlToMarkdown('<h1>Hi</h1><p><strong>bold</strong></p>')).toBe('# Hi\n\n**bold**\n');
 
     const results = engine.lint('# A\n\nText \n');
-    expect(Array.isArray(results)).toBe(true);
-    expect(results.some((result) => result.ruleNames?.[0] === 'MD009')).toBe(true);
+    expect(results.status).toBe('findings');
+    expect(results.diagnostics.some((result) => result.ruleId === 'MD009')).toBe(true);
   });
 
   it('resolves validate with a validation result shape', async () => {
