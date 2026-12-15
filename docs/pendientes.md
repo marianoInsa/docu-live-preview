@@ -52,7 +52,7 @@ Estado al 2026-12-15: los 29 puntos de la lista están implementados y validados
     [PR #97](https://github.com/tanabe/markdown-live-preview/pull/97)
 24. [x] **Linter de Markdown** — markdownlint integrado con marcadores de Monaco, debounce y hover.
     [Issue #133](https://github.com/tanabe/markdown-live-preview/issues/133) · [PR #144](https://github.com/tanabe/markdown-live-preview/pull/144)
-25. [x] **Docker y workflow de deploy** — Dockerfile multi-stage con nginx y workflow GHCR; falta ejecución real con Docker en este entorno.
+25. [x] **Docker y workflow de deploy** — Dockerfile multi-stage con nginx y workflow GHCR; build y ejecución del contenedor validados localmente con Podman (imagen 82.4 MB, HTTP 200, assets, fallback SPA y app en navegador).
     [PR #128](https://github.com/tanabe/markdown-live-preview/pull/128)
 26. [x] **Múltiples documentos / historial con tabs** — persistencia por ID, pestañas con crear/cerrar/cambiar y sincronización con la URL.
     [Issue #195](https://github.com/tanabe/markdown-live-preview/issues/195) · [PR #136](https://github.com/tanabe/markdown-live-preview/pull/136)

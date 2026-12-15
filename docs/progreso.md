@@ -8,6 +8,7 @@ Fecha: 2026-12-15. Branch local: `feat/cleanup-pendientes`.
 - `npm run build` en verde con Vite 8.4.3.
 - E2E con Playwright contra build estático: 39/39 core, 18/18 sync/linter/share, 26/26 mobile/print/layout, 19/19 issue #35/archivos, 9/9 exportaciones.
 - PDF largo de 1600 líneas: 45 páginas, 45 imágenes incrustadas, 14.4 MB; todas las páginas renderizadas tienen contenido (ninguna vacía).
+- Build de contenedor validada con Podman 6.2 (WSL): imagen `localhost/markdown-live-preview:local` de 82.4 MB, nginx sirviendo 200, `commit-hash` inyectado con `COMMIT_SHA`, fallback SPA, assets y app cargada en Playwright sin errores de consola.
 - Cambios solo en el branch local `feat/cleanup-pendientes`; sin push remoto.
 
 ## Tareas implementadas (según `docs/pendientes.md`)
@@ -69,9 +70,10 @@ Fecha: 2026-12-15. Branch local: `feat/cleanup-pendientes`.
 - E2E Playwright: core/UI/clipboard/tabs 39/39; sync/linter/Ctrl+S/share 18/18; mobile/print/layout 26/26; issue #35/archivos/HTML→MD 19/19; exportaciones HTML/DOC/PDF 9/9.
 - PDF largo: 45 páginas con 45 imágenes incrustadas; `pdftoppm` + PIL confirma que ninguna página está vacía.
 - Archivos exportados: HTML contiene CSS `.markdown-body .markdown-alert` y `.markdown-body .katex-display`; DOC contiene `xmlns:o`, CSS de KaTeX/alerts y estilos inline de tabla; PDF corto tiene imagen incrustada.
+- Podman: `podman build --build-arg COMMIT_SHA=a3728c2 -t markdown-live-preview:local .` exitoso; contenedor `-p 8080:80` validado por HTTP en `127.0.0.1` (localhost IPv6 del forwarding WSL no respondió, sí IPv4): `/` 200 con meta `a3728c2`, `/some/route` fallback 200 al index, `/css/style.css` y `/assets/*` 200 con tipos correctos; smoke Playwright sobre `http://127.0.0.1:8080/` con h1, KaTeX (2), Mermaid SVG (1), editor, pestaña y footer `Commit a3728c2`, sin errores de consola.
 
 ## Pendiente / limitaciones conocidas
 
-- Docker build y ejecución real del workflow GHCR no se pudieron ejecutar localmente porque Docker no está instalado; se validó consistencia estática de `Dockerfile` y `.github/workflows/docker.yml`.
+- Ejecución real del workflow GHCR en GitHub Actions no se probó en remoto (requiere push); el build de contenedor equivalente sí se validó localmente con Podman.
 - Clipboard rico en Outlook/Safari reales y layout en Android físico no se probaron en dispositivos reales; se validó en Chromium con Playwright y jsdom.
 - Fallo de cuota de `localStorage` sigue siendo silencioso en `src/storage.js` (se mitigó con `try/catch` y sin crashes, pero no hay aviso visual dedicado al usuario).
