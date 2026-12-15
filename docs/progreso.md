@@ -72,6 +72,16 @@ Fecha: 2026-12-15. Branch local: `feat/cleanup-pendientes`.
 - Archivos exportados: HTML contiene CSS `.markdown-body .markdown-alert` y `.markdown-body .katex-display`; DOC contiene `xmlns:o`, CSS de KaTeX/alerts y estilos inline de tabla; PDF corto tiene imagen incrustada.
 - Podman: `podman build --build-arg COMMIT_SHA=a3728c2 -t markdown-live-preview:local .` exitoso; contenedor `-p 8080:80` validado por HTTP en `127.0.0.1` (localhost IPv6 del forwarding WSL no respondió, sí IPv4): `/` 200 con meta `a3728c2`, `/some/route` fallback 200 al index, `/css/style.css` y `/assets/*` 200 con tipos correctos; smoke Playwright sobre `http://127.0.0.1:8080/` con h1, KaTeX (2), Mermaid SVG (1), editor, pestaña y footer `Commit a3728c2`, sin errores de consola.
 
+## Checks deterministas y CI (2026-12-15)
+
+- `npm run lint`: ESLint (JS), Stylelint (CSS), markdownlint-cli2 (Markdown) y `scripts/validate-yaml.mjs` (workflows YAML + JSON).
+- `npm run typecheck`: `tsc --noEmit` con `checkJs` sobre `src`, `test`, `scripts`, configs y `e2e`; declaraciones globales en `src/globals.d.ts`.
+- `npm run test:coverage`: Vitest con 159 tests y umbrales de cobertura (statements 80%, branches 70%, functions 85%, lines 80%; `main.js` queda cubierto por E2E).
+- `npm run test:e2e`: suite Playwright versionada con 16 tests en `e2e/` (core, exports, sync/linter/share, layout/print/mobile, issue #35).
+- Hooks Husky: `pre-commit` ejecuta lint-staged (ESLint/Stylelint/markdownlint/YAML), `commit-msg` ejecuta commitlint conventional y `pre-push` ejecuta `npm run verify`.
+- CI en `.github/workflows/ci.yml`: jobs `verify` (lint + typecheck + cobertura + build), `e2e` (Chromium + Playwright) y `container` (Docker build + smoke HTTP/meta/fallback/CSS).
+- Evidencia local: `npm run verify` OK, `npm run test:e2e` 16/16 en 51.8s, hooks ejecutados durante los commits atómicos.
+
 ## Pendiente / limitaciones conocidas
 
 - Ejecución real del workflow GHCR en GitHub Actions no se probó en remoto (requiere push); el build de contenedor equivalente sí se validó localmente con Podman.
