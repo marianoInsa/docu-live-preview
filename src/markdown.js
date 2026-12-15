@@ -248,11 +248,21 @@ function hasInlineContent(tokens) {
   });
 }
 
+function stripStyleAttributes(html) {
+  return html.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, '');
+}
+
 class MarkdownRenderer extends Renderer {
-  constructor() {
+  constructor({ githubMode = false } = {}) {
     super();
+    this.githubMode = githubMode;
     this.usedSlugs = new Set();
     this.generatedHeadingIds = new Set();
+  }
+
+  html(token) {
+    const html = super.html(token);
+    return this.githubMode ? stripStyleAttributes(html) : html;
   }
 
   code(token) {
@@ -318,7 +328,7 @@ export function renderMarkdown(markdown, { githubMode = false } = {}) {
       createHighlightExtension(),
     ],
   });
-  const renderer = new MarkdownRenderer();
+  const renderer = new MarkdownRenderer({ githubMode });
   const rawHtml = marked.parse(input, { renderer });
   const purifier = typeof window !== 'undefined' ? DOMPurify(window) : DOMPurify;
   // DOMPurify strips id/name values that match document properties (e.g. "title").
@@ -328,6 +338,5 @@ export function renderMarkdown(markdown, { githubMode = false } = {}) {
     const tagName = (node.tagName || node.nodeName || '').toLowerCase();
     if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
   });
-  const config = githubMode ? { FORBID_ATTR: ['style'] } : {};
-  return purifier.sanitize(rawHtml, config);
+  return purifier.sanitize(rawHtml);
 }

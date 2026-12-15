@@ -407,6 +407,15 @@ describe('githubMode raw HTML handling', () => {
     }
   });
 
+  it('github mode keeps KaTeX styles while stripping raw HTML styles', () => {
+    const html = renderMarkdown('$x^2$', { githubMode: true });
+    const dom = toDom(html);
+    const katex = dom.querySelector('.katex');
+    expect(katex).not.toBeNull();
+    expect(html).toContain('style=');
+    expect(katex.querySelector('[style]')).not.toBeNull();
+  });
+
   it('regular mode still keeps safe inline styles alongside sanitization', () => {
     const html = renderMarkdown('<span style="color: red" onclick="evil()">text</span>');
     const dom = toDom(html);
