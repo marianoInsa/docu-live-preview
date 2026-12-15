@@ -11,6 +11,7 @@ function blobToText(blob) {
 import {
   buildDocHtml,
   buildStandaloneHtml,
+  chunkByHeight,
   collectDocumentStyles,
   computePageStarts,
   downloadBlob,
@@ -18,6 +19,7 @@ import {
   exportHtml,
   getDocumentTitle,
   inlineTableStyles,
+  paginateContent,
   sanitizeFilename,
 } from '../src/export.js';
 
@@ -93,6 +95,18 @@ describe('buildDocHtml', () => {
     expect(html).toContain('<article class="markdown-body">');
     expect(html).toContain('<table><tr><td>x</td></tr></table>');
     expect(html).not.toMatch(/<link\b|<script\b|\bsrc=|\bhref=|url\(/);
+  });
+
+  it('embeds custom styles before base styles and escapes title', () => {
+    const html = buildDocHtml({
+      bodyHtml: '<p>x</p>',
+      title: '<img src=x>&"\'',
+      styles: '.katex { font-family: KaTeX_Main; }',
+    });
+    expect(html).toContain('&lt;img src=x&gt;&amp;&quot;&#39;');
+    expect(html).not.toContain('<title><img');
+    expect(html).toContain('.katex { font-family: KaTeX_Main; }');
+    expect(html.indexOf('.katex { font-family: KaTeX_Main; }')).toBeLessThan(html.indexOf('Calibri'));
   });
 });
 
@@ -192,6 +206,50 @@ describe('downloadBlob / exportHtml / exportDoc', () => {
     const text = await blobToText(blob);
     expect(text).toContain('xmlns:o=');
     expect(text).toContain('<p>hi</p>');
+  });
+
+  it('exportDoc uses provided styles over collected document styles', async () => {
+    const style = document.createElement('style');
+    style.textContent = '.from-document { color: blue; }';
+    document.head.appendChild(style);
+    try {
+      const filename = exportDoc({
+        bodyHtml: '<p>hi</p>',
+        title: 'Styled',
+        styles: '.provided { color: red; }',
+      });
+      expect(filename).toBe('Styled.doc');
+      const blob = createObjectURL.mock.calls[0][0];
+      expect(blob.type).toBe('application/msword');
+      vi.useRealTimers();
+      const text = await blobToText(blob);
+      expect(text).toContain('.provided { color: red; }');
+      expect(text).not.toContain('.from-document');
+      expect(text).toContain('border-collapse: collapse');
+      expect(clickSpy).toHaveBeenCalled();
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('exportDoc defaults to collectDocumentStyles from document', async () => {
+    const style = document.createElement('style');
+    style.textContent = '.katex { font-family: KaTeX_Main; } .alert-note { color: blue; }';
+    document.head.appendChild(style);
+    try {
+      const filename = exportDoc({ bodyHtml: '<p>math</p>', title: 'Default' });
+      expect(filename).toBe('Default.doc');
+      const blob = createObjectURL.mock.calls[0][0];
+      expect(blob.type).toBe('application/msword');
+      vi.useRealTimers();
+      const text = await blobToText(blob);
+      expect(text).toContain('.katex');
+      expect(text).toContain('.alert-note');
+      expect(text).not.toMatch(/<script\b/);
+      expect(text).toContain('xmlns:w=');
+    } finally {
+      style.remove();
+    }
   });
 });
 
@@ -335,5 +393,214 @@ describe('computePageStarts', () => {
   it('throws on non-positive maxHeight', () => {
     expect(() => computePageStarts([], 0)).toThrow();
     expect(() => computePageStarts([], -5)).toThrow();
+  });
+});
+
+function makeContainer(html) {
+  const container = document.createElement('div');
+  container.innerHTML = html;
+  return container;
+}
+
+function attrMeasure(el) {
+  return Number(el.getAttribute?.('data-h') || 0);
+}
+
+function makeListItems(count, height = 30) {
+  return Array.from({ length: count }, (_, i) => `<li data-h="${height}">item ${i + 1}</li>`).join('');
+}
+
+describe('chunkByHeight', () => {
+  it('groups items up to maxHeight and starts a new chunk after overflow', () => {
+    expect(chunkByHeight([10, 20, 15], 30, (n) => n)).toEqual([[10, 20], [15]]);
+  });
+
+  it('puts an oversized item in its own chunk', () => {
+    expect(chunkByHeight([100, 10, 20], 50, (n) => n)).toEqual([[100], [10, 20]]);
+  });
+
+  it('throws on non-positive maxHeight', () => {
+    expect(() => chunkByHeight([], 0, (n) => n)).toThrow();
+    expect(() => chunkByHeight([], -5, (n) => n)).toThrow();
+  });
+});
+
+describe('paginateContent', () => {
+  it('paginates short blocks by measured height without moving originals', () => {
+    const container = makeContainer(
+      '<p data-h="60">a</p><p data-h="60">b</p><p data-h="30">c</p>'
+    );
+    const pages = paginateContent(container, 100, attrMeasure);
+    expect(pages).toHaveLength(2);
+    expect(Array.from(pages[0].children).map((n) => n.textContent)).toEqual(['a']);
+    expect(Array.from(pages[1].children).map((n) => n.textContent)).toEqual(['b', 'c']);
+    expect(pages[0].children[0]).not.toBe(container.children[0]);
+  });
+
+  it('does not add an empty page when blocks fit exactly', () => {
+    const container = makeContainer('<p data-h="50">a</p><p data-h="50">b</p>');
+    const pages = paginateContent(container, 100, attrMeasure);
+    expect(pages).toHaveLength(1);
+    expect(pages[0].children).toHaveLength(2);
+  });
+
+  it('skips whitespace text nodes and wraps meaningful text', () => {
+    const container = makeContainer('  <p data-h="10">a</p>  hello  ');
+    const pages = paginateContent(container, 100, (el) =>
+      el.hasAttribute('data-h') ? 10 : 20
+    );
+    expect(pages).toHaveLength(1);
+    expect(pages[0].children).toHaveLength(2);
+    expect(pages[0].textContent.replace(/\s+/g, ' ').trim()).toBe('a hello');
+  });
+
+  it('splits a tall list into per-page shallow clones and preserves id/class', () => {
+    const container = makeContainer(
+      `<ul id="big" class="list">${makeListItems(5)}</ul>`
+    );
+    const measure = (el) => {
+      if (el.tagName === 'UL') {
+        return Array.from(el.children).reduce((sum, li) => sum + Number(li.getAttribute('data-h')), 0);
+      }
+      return attrMeasure(el);
+    };
+    const pages = paginateContent(container, 100, measure);
+    expect(pages).toHaveLength(2);
+    const first = pages[0].querySelector('ul');
+    const second = pages[1].querySelector('ul');
+    expect(first.id).toBe('big');
+    expect(first.className).toBe('list');
+    expect(second.className).toBe('list');
+    expect(first.querySelectorAll('li')).toHaveLength(3);
+    expect(second.querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it('keeps ordered list numbering with start on split chunks', () => {
+    const container = makeContainer(`<ol start="5">${makeListItems(4)}</ol>`);
+    const measure = (el) => {
+      if (el.tagName === 'OL') {
+        return Array.from(el.children).reduce((sum, li) => sum + Number(li.getAttribute('data-h')), 0);
+      }
+      return attrMeasure(el);
+    };
+    const pages = paginateContent(container, 60, measure);
+    expect(pages).toHaveLength(2);
+    expect(pages[0].querySelector('ol').getAttribute('start')).toBe('5');
+    expect(pages[1].querySelector('ol').getAttribute('start')).toBe('7');
+  });
+
+  it('clips an oversized list item on its own page', () => {
+    const container = makeContainer(
+      '<ul><li data-h="30">a</li><li data-h="150">big</li><li data-h="30">c</li></ul>'
+    );
+    const measure = (el) => {
+      if (el.tagName === 'UL') {
+        return Array.from(el.children).reduce((sum, li) => sum + Number(li.getAttribute('data-h')), 0);
+      }
+      return attrMeasure(el);
+    };
+    const pages = paginateContent(container, 100, measure);
+    expect(pages).toHaveLength(3);
+    expect(pages[1].querySelector('li').textContent).toBe('big');
+  });
+
+  it('splits table rows and repeats thead on each page', () => {
+    const container = makeContainer(`
+      <table id="t">
+        <thead><tr><th>Head</th></tr></thead>
+        <tbody>
+          <tr><td>r1</td></tr>
+          <tr><td>r2</td></tr>
+          <tr><td>r3</td></tr>
+        </tbody>
+      </table>`);
+    const measure = (el) => {
+      if (el.tagName === 'TABLE') return 200;
+      if (el.tagName === 'THEAD') return 20;
+      if (el.tagName === 'TR') return el.closest('thead') ? 20 : 40;
+      return 0;
+    };
+    const pages = paginateContent(container, 100, measure);
+    expect(pages).toHaveLength(2);
+    expect(pages[0].querySelector('table').id).toBe('t');
+    expect(pages[0].querySelector('thead').textContent).toBe('Head');
+    expect(pages[1].querySelector('thead').textContent).toBe('Head');
+    expect(pages[0].querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(pages[1].querySelectorAll('tbody tr')).toHaveLength(1);
+  });
+
+  it('splits direct tr rows when a table has no tbody/thead', () => {
+    const container = document.createElement('div');
+    const table = document.createElement('table');
+    for (let i = 0; i < 3; i += 1) {
+      const tr = document.createElement('tr');
+      tr.setAttribute('data-h', '40');
+      const td = document.createElement('td');
+      td.textContent = `row ${i + 1}`;
+      tr.appendChild(td);
+      table.appendChild(tr);
+    }
+    container.appendChild(table);
+    const measure = (el) => {
+      if (el.tagName === 'TABLE') return 200;
+      if (el.tagName === 'TR') return 40;
+      return 0;
+    };
+    const pages = paginateContent(container, 100, measure);
+    expect(pages).toHaveLength(2);
+    expect(pages[0].querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(pages[1].querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(pages[0].querySelector('thead')).toBeNull();
+  });
+
+  it('splits pre text by line height and preserves wrapper/code attributes', () => {
+    const container = makeContainer(
+      '<pre id="p" class="lang-js"><code>l1\nl2\nl3\nl4</code></pre>'
+    );
+    const pre = container.querySelector('pre');
+    pre.style.lineHeight = '20px';
+    pre.style.fontSize = '16px';
+    const measure = (el) => (el.tagName === 'PRE' ? 80 : 0);
+    const pages = paginateContent(container, 50, measure);
+    expect(pages).toHaveLength(2);
+    expect(pages[0].querySelector('pre').id).toBe('p');
+    expect(pages[0].querySelector('pre').className).toBe('lang-js');
+    expect(pages[0].querySelector('code').textContent).toBe('l1\nl2');
+    expect(pages[1].querySelector('code').textContent).toBe('l3\nl4');
+  });
+
+  it('recursively splits a tall wrapper block', () => {
+    const container = makeContainer(
+      `<blockquote id="q" class="note"><ul id="inner">${makeListItems(4)}</ul></blockquote>`
+    );
+    const measure = (el) => {
+      if (el.tagName === 'UL' || el.tagName === 'BLOCKQUOTE') {
+        return Array.from(el.querySelectorAll('li')).reduce(
+          (sum, li) => sum + Number(li.getAttribute('data-h')),
+          0
+        );
+      }
+      return attrMeasure(el);
+    };
+    const pages = paginateContent(container, 100, measure);
+    expect(pages).toHaveLength(2);
+    expect(pages[0].querySelector('blockquote').id).toBe('q');
+    expect(pages[1].querySelector('blockquote').className).toBe('note');
+    expect(pages[0].querySelectorAll('li')).toHaveLength(3);
+    expect(pages[1].querySelectorAll('li')).toHaveLength(1);
+  });
+
+  it('keeps an unsplittable tall block (svg) whole on one page', () => {
+    const container = makeContainer('<div id="wrap"><svg data-h="150"></svg></div>');
+    const measure = (el) => (el.tagName === 'DIV' ? 150 : attrMeasure(el));
+    const pages = paginateContent(container, 100, measure);
+    expect(pages).toHaveLength(1);
+    expect(pages[0].querySelector('svg')).toBeTruthy();
+    expect(pages[0].querySelector('div').id).toBe('wrap');
+  });
+
+  it('throws on non-positive maxHeight', () => {
+    const container = makeContainer('');
+    expect(() => paginateContent(container, 0, attrMeasure)).toThrow();
   });
 });
