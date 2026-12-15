@@ -4,34 +4,35 @@
 
 ## Setup
 
-```
-$ make setup
+```bash
+make setup
 ```
 
 ## Build
 
-```
-$ make build
+```bash
+make build
 ```
 
 ## Local Development
 
-```
-$ make dev
+```bash
+make dev
 ```
 
 ## Test
 
-```
-$ npm test
+```bash
+npm test
 ```
 
 ## Docker / Self-hosting
 
-```
-$ docker build -t markdown-live-preview .
-$ docker run -p 8080:80 markdown-live-preview
+```bash
+docker build -t markdown-live-preview .
+docker run -p 8080:80 markdown-live-preview
 ```
 
 ## License
+
 See the [LICENSE](https://github.com/tanabe/markdown-live-preview/blob/master/LICENSE) file in this repo.
