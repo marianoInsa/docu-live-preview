@@ -71,3 +71,34 @@ Added only after the worker and DOM changes are measured, and only for top-level
 - Unit tests for keyed reconciliation and stale/cancelled worker results.
 - Existing E2E suite plus new fast-edit stale-result, Mermaid theme race, copy/export, scroll-sync, and oversized incomplete coverage.
 - Final benchmark comparison recorded in this document and `docs/engine.md`.
+
+## Implementation Findings and Amendment
+
+A prototype measurement on the 125k benchmark document showed the compile worker finishing in about 330 ms, while the main-thread DOMPurify pass over the 3.7 MB raw HTML still took about 1,583 ms and the full-document template parse took about 192 ms. Moving parsing alone would not have met the budget.
+
+Ruling: compile now emits per-block raw HTML when the document has no raw HTML tokens, and the browser sanitizes and parses each block separately with a bounded cache (5,000 blocks). Unchanged blocks reuse their existing DOM nodes; changed blocks are the only blocks sanitized and parsed again. Initial large documents are prepared in 8 ms slices so input stays responsive. Documents containing any raw HTML token keep the single-block full-document path to preserve cross-block raw HTML structure. Documents up to 2,000 characters keep the synchronous engine path to avoid worker overhead and preserve immediate preview for small edits.
+
+`content-visibility: auto` is limited to documents over 20,000 characters (`#output.long-preview > *`) so short documents keep exact layout and existing scroll behavior. It is disabled during print and export/PDF. The remaining limitation is that very large documents containing raw HTML tokens still use one large sanitization pass.
+
+## Final Measurements
+
+Command: `npm run bench:large-docs -- --runs=1` after all changes. Same environment and generated documents as the baseline. `validationMs` is now measured from the edit start; baseline validation was recorded after render, so compare `totalMs` with baseline `renderMs + validationMs`.
+
+| Size | Render (ms) | Validation from edit (ms) | Total settle (ms) | Initial max long task (ms) | Typing max long task (ms) | Typing max event-loop lag (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5k | 260 | 351 | 351 | 0 | 0 | 20 |
+| 25k | 914 | 375 | 914 | 0 | 0 | 17 |
+| 125k | 3,489 | 419 | 3,489 | 52 | 0 | 49 |
+
+Baseline at 125k: render 1,903 ms + validation 2,963 ms = 4,866 ms total settle; initial max long task 1,896 ms; typing max long task 2,897 ms; typing max event-loop lag 6,029 ms.
+
+Final at 125k: render wall time increased to 3,489 ms because sanitization and parsing are deliberately sliced into small main-thread tasks. Total settle time improved to 3,489 ms, no typing long task was recorded, and the largest main-thread task during the update was 52 ms, within the budget of no task above 100 ms.
+
+## Tests Added
+
+- Compile/sanitize parity on the edge-case corpus, including raw HTML fallback and per-block output concatenation.
+- DOM-free compile check in a Node environment, including GitHub platform style diagnostics.
+- Latest-wins worker cancellation, stale message rejection, error propagation, and disposal.
+- Keyed block reconciliation with identity, reorder, focus, checkbox, enhancement, and listener preservation.
+- Browser validation composition parity and Mermaid fence validation from compiled locations.
+- E2E stale-result test: a busy 125k compile cannot overwrite a newer edit, and the newer validation status does not get replaced by the stale incomplete result.
