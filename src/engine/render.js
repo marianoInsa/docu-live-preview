@@ -255,35 +255,126 @@ function hasInlineContent(tokens) {
   });
 }
 
-function stripStylesFromRawHtml(adapter, html) {
-  const template = adapter.document.createElement('template');
-  template.innerHTML = html;
-  const styled = template.content.querySelectorAll('[style]');
-  if (styled.length === 0) return html;
-  for (const element of styled) element.removeAttribute('style');
-  return template.innerHTML;
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title']);
+
+function findTagEnd(html, start) {
+  let quote = '';
+  for (let index = start; index < html.length; index += 1) {
+    const char = html[index];
+    if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '>') {
+      return index;
+    }
+  }
+  return -1;
 }
 
-function stripStylesFromInlineTag(adapter, tag) {
-  if (!/^<[A-Za-z]/.test(tag)) return tag;
-  const template = adapter.document.createElement('template');
-  template.innerHTML = tag;
-  const element = template.content.firstElementChild;
-  if (!element || !element.hasAttribute('style')) return tag;
-  element.removeAttribute('style');
-  let markup = element.outerHTML;
-  const closingTag = `</${element.tagName.toLowerCase()}>`;
-  if (markup.endsWith(closingTag)) markup = markup.slice(0, -closingTag.length);
-  return markup;
+function cleanStartTag(tag) {
+  let index = 1;
+  while (index < tag.length - 1 && !/[\s/>]/.test(tag[index])) index += 1;
+  let result = tag.slice(0, index);
+  while (index < tag.length - 1) {
+    const whitespaceStart = index;
+    while (index < tag.length - 1 && /\s/.test(tag[index])) index += 1;
+    const whitespace = tag.slice(whitespaceStart, index);
+    if (index >= tag.length - 1) {
+      result += whitespace;
+      break;
+    }
+    if (tag[index] === '/') {
+      result += whitespace + tag[index];
+      index += 1;
+      continue;
+    }
+    const nameStart = index;
+    while (index < tag.length - 1 && !/[\s=/>]/.test(tag[index])) index += 1;
+    const name = tag.slice(nameStart, index);
+    let end = index;
+    while (end < tag.length - 1 && /\s/.test(tag[end])) end += 1;
+    if (tag[end] === '=') {
+      end += 1;
+      while (end < tag.length - 1 && /\s/.test(tag[end])) end += 1;
+      const quote = tag[end];
+      if (quote === '"' || quote === "'") {
+        end += 1;
+        while (end < tag.length - 1 && tag[end] !== quote) end += 1;
+        if (end < tag.length - 1) end += 1;
+      } else {
+        while (end < tag.length - 1 && !/\s/.test(tag[end]) && tag[end] !== '>') end += 1;
+      }
+    }
+    const rawAttribute = tag.slice(nameStart, end);
+    if (name.toLowerCase() !== 'style') result += whitespace + rawAttribute;
+    index = end;
+  }
+  return `${result}>`;
+}
+
+function stripStylesFromHtml(html) {
+  let result = '';
+  let index = 0;
+  while (index < html.length) {
+    const tagStart = html.indexOf('<', index);
+    if (tagStart === -1) {
+      result += html.slice(index);
+      break;
+    }
+    result += html.slice(index, tagStart);
+
+    if (html.startsWith('<!--', tagStart)) {
+      const end = html.indexOf('-->', tagStart + 4);
+      const stop = end === -1 ? html.length : end + 3;
+      result += html.slice(tagStart, stop);
+      index = stop;
+      continue;
+    }
+    if (html.startsWith('</', tagStart) || html.startsWith('<!', tagStart) || html.startsWith('<?', tagStart)) {
+      const end = html.indexOf('>', tagStart + 2);
+      const stop = end === -1 ? html.length : end + 1;
+      result += html.slice(tagStart, stop);
+      index = stop;
+      continue;
+    }
+    if (!/[A-Za-z]/.test(html[tagStart + 1] || '')) {
+      result += '<';
+      index = tagStart + 1;
+      continue;
+    }
+
+    const tagEnd = findTagEnd(html, tagStart + 1);
+    if (tagEnd === -1) {
+      result += html.slice(tagStart);
+      break;
+    }
+    const rawTag = html.slice(tagStart, tagEnd + 1);
+    result += cleanStartTag(rawTag);
+    index = tagEnd + 1;
+
+    const tagName = rawTag.slice(1).match(/^[^\s/>]+/)?.[0]?.toLowerCase() || '';
+    if (RAW_TEXT_TAGS.has(tagName)) {
+      const rest = html.slice(index);
+      const closing = new RegExp(`</${tagName}(?=[\\s/>])`, 'i').exec(rest);
+      if (!closing) {
+        result += rest;
+        break;
+      }
+      const closeStart = index + closing.index;
+      result += html.slice(index, closeStart);
+      index = closeStart;
+    }
+  }
+  return result;
 }
 
 class MarkdownRenderer extends Renderer {
   /**
-   * @param {{ adapter?: any, githubMode?: boolean }} [options]
+   * @param {{ githubMode?: boolean }} [options]
    */
-  constructor({ adapter, githubMode = false } = {}) {
+  constructor({ githubMode = false } = {}) {
     super();
-    this.adapter = adapter;
     this.githubMode = githubMode;
     this.usedSlugs = new Set();
     this.generatedHeadingIds = new Set();
@@ -292,8 +383,7 @@ class MarkdownRenderer extends Renderer {
   html(token) {
     const html = super.html(token);
     if (!this.githubMode) return html;
-    if (token.block) return stripStylesFromRawHtml(this.adapter, html);
-    return stripStylesFromInlineTag(this.adapter, html);
+    return stripStylesFromHtml(html);
   }
 
   code(token) {
@@ -411,7 +501,7 @@ export function renderMarkdown(markdown, { adapter, platform = 'docu', file = nu
     file,
     adapter,
   }));
-  const renderer = new MarkdownRenderer({ adapter, githubMode: platform === 'github' });
+  const renderer = new MarkdownRenderer({ githubMode: platform === 'github' });
   const rawHtml = marked.parser(tokens, { ...marked.defaults, renderer });
   const purifier = getPurifier(adapter, renderer.generatedHeadingIds);
   return {

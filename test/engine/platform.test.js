@@ -208,6 +208,20 @@ describe('github raw HTML style diagnostics', () => {
     expect(dom.textContent).toContain('y');
   });
 
+  it('keeps split block raw HTML wrappers open around their body', () => {
+    const { html, diagnostics } = render(
+      '<div style="color:red">\n\nhello\n\n</div>',
+      { platform: 'github' },
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    const dom = toDom(html);
+    const div = dom.querySelector('div');
+    expect(div).not.toBeNull();
+    expect(div?.hasAttribute('style')).toBe(false);
+    expect(div?.querySelector('p')?.textContent).toBe('hello');
+  });
+
   it('keeps inline raw HTML elements wrapping their content when stripping styles', () => {
     const { html } = render('Hello <span style="color:red">raw</span> world', { platform: 'github' });
     const dom = toDom(html);
