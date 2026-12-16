@@ -264,6 +264,19 @@ function stripStylesFromRawHtml(adapter, html) {
   return template.innerHTML;
 }
 
+function stripStylesFromInlineTag(adapter, tag) {
+  if (!/^<[A-Za-z]/.test(tag)) return tag;
+  const template = adapter.document.createElement('template');
+  template.innerHTML = tag;
+  const element = template.content.firstElementChild;
+  if (!element || !element.hasAttribute('style')) return tag;
+  element.removeAttribute('style');
+  let markup = element.outerHTML;
+  const closingTag = `</${element.tagName.toLowerCase()}>`;
+  if (markup.endsWith(closingTag)) markup = markup.slice(0, -closingTag.length);
+  return markup;
+}
+
 class MarkdownRenderer extends Renderer {
   /**
    * @param {{ adapter?: any, githubMode?: boolean }} [options]
@@ -279,7 +292,8 @@ class MarkdownRenderer extends Renderer {
   html(token) {
     const html = super.html(token);
     if (!this.githubMode) return html;
-    return stripStylesFromRawHtml(this.adapter, html);
+    if (token.block) return stripStylesFromRawHtml(this.adapter, html);
+    return stripStylesFromInlineTag(this.adapter, html);
   }
 
   code(token) {

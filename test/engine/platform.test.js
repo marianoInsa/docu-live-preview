@@ -189,8 +189,21 @@ describe('github raw HTML style diagnostics', () => {
     expect(diagnostics).toHaveLength(2);
     const dom = toDom(html);
     expect(dom.querySelector('[style]')).toBeNull();
+    expect(dom.querySelector('span')?.textContent).toBe('x');
+    expect(dom.querySelectorAll('span')[1]?.textContent).toBe('y');
     expect(dom.textContent).toContain('x');
     expect(dom.textContent).toContain('y');
+  });
+
+  it('keeps inline raw HTML elements wrapping their content when stripping styles', () => {
+    const { html } = render('Hello <span style="color:red">raw</span> world', { platform: 'github' });
+    const dom = toDom(html);
+    const span = dom.querySelector('span');
+
+    expect(span).not.toBeNull();
+    expect(span?.hasAttribute('style')).toBe(false);
+    expect(span?.textContent).toBe('raw');
+    expect(dom.querySelector('p')?.textContent).toBe('Hello raw world');
   });
 
   it('does not diagnose KaTeX generated styles', () => {
@@ -212,6 +225,7 @@ describe('github raw HTML style diagnostics', () => {
     expect(diagnostics[0].ruleId).toBe('platform/github/raw-html-style-stripped');
     const dom = toDom(html);
     expect(dom.querySelector('[style]')).toBeNull();
+    expect(dom.querySelector('b')?.textContent).toBe('raw');
     expect(dom.textContent.trim()).toBe('raw');
   });
 
