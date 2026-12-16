@@ -79,7 +79,7 @@ Returns:
 
 `render` reports malformed math and platform compatibility findings. It does not run Markdown lint or parse Mermaid diagrams. A Mermaid fence renders as `<pre class="mermaid">` containing escaped source; diagram parsing and browser rendering are handled elsewhere. `render` can throw when the DOM is unavailable or when the adapter or sanitizer fails.
 
-`render` returns diagnostics in collection order rather than location order. `lint`, each `validate` check, and the aggregated `validate` diagnostics are location-sorted.
+`render` returns diagnostics sorted by location using the same ordering as `sortDiagnostics` (file, line, column, end position, source, rule id, message). `lint`, each `validate` check, and the aggregated `validate` diagnostics are also location-sorted.
 
 ### `lint`
 
