@@ -4,6 +4,8 @@ import { renderMarkdown } from './render.js';
 import { htmlToMarkdown as convertHtmlToMarkdown } from './html-to-markdown.js';
 import { combineChecks, sortDiagnostics } from './diagnostics.js';
 import { checkMermaid } from './mermaid.js';
+import { getUncheckedFeatures } from './platform.js';
+export { verifyGitHubRemote } from './github-remote.js';
 
 function errorMessage(error) {
   return error && typeof error.message === 'string' ? error.message : String(error);
@@ -122,7 +124,9 @@ export function createMarkdownEngine({
         dom: adapter,
         parseFences: mermaidParser,
       });
-      return combineChecks([lintCheck, mathCheck, mermaidCheck, platformCheck]);
+      return combineChecks([lintCheck, mathCheck, mermaidCheck, platformCheck], {
+        uncheckedFeatures: getUncheckedFeatures(platform),
+      });
     },
     htmlToMarkdown(html) {
       return convertHtmlToMarkdown(html, adapter);

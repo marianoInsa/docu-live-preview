@@ -35,13 +35,27 @@ export const PLATFORM_PROFILES = {
     notGuaranteed: [
       'sanitization-parity',
       'emoji-set',
-      'heading-slug-parity',
       'math-context-rendering',
       'alert-context-rendering',
       'mermaid-context-rendering',
     ],
+    ruleCertainty: {
+      'platform/github/highlight-unsupported': 'exact',
+      'platform/github/raw-html-style-stripped': 'exact',
+      'platform/github/heading-anchor': 'exact',
+    },
   },
 };
+
+/**
+ * Features that local validation cannot confirm for the selected platform.
+ * @param {string} platform
+ */
+export function getUncheckedFeatures(platform) {
+  if (platform !== 'github') return [];
+  const profile = PLATFORM_PROFILES.github;
+  return [...profile.notGuaranteed, 'remote-github-render'];
+}
 
 function fallbackLocation(file) {
   return { file, line: 1, column: 1 };
@@ -87,22 +101,28 @@ export function checkPlatform(tokens, {
   const diagnostics = [];
   const locationOf = (token) => locations?.get(token) || fallbackLocation(file);
 
+  const certaintyOf = (ruleId) => PLATFORM_PROFILES.github.ruleCertainty[ruleId] || 'heuristic';
+
   visitTokens(tokens, (token) => {
     if (token.type === 'highlight') {
+      const ruleId = 'platform/github/highlight-unsupported';
       diagnostics.push({
-        ruleId: 'platform/github/highlight-unsupported',
+        ruleId,
         severity: 'warning',
         source: 'platform',
+        certainty: certaintyOf(ruleId),
         message: 'GitHub Markdown does not support ==highlight==; markers will render literally.',
         location: locationOf(token),
       });
     } else if (token.type === 'html') {
       const html = typeof token.text === 'string' ? token.text : token.raw;
       if (typeof html === 'string' && hasStyleAttribute(adapter, html)) {
+        const ruleId = 'platform/github/raw-html-style-stripped';
         diagnostics.push({
-          ruleId: 'platform/github/raw-html-style-stripped',
+          ruleId,
           severity: 'warning',
           source: 'platform',
+          certainty: certaintyOf(ruleId),
           message: 'GitHub Markdown strips style attributes from raw HTML.',
           location: locationOf(token),
         });

@@ -2,7 +2,8 @@
  * @typedef {'markdownlint' | 'math' | 'mermaid' | 'platform'} CheckId
  * @typedef {'passed' | 'findings' | 'skipped' | 'failed'} CheckStatus
  * @typedef {'error' | 'warning' | 'info'} DiagnosticSeverity
- * @typedef {'markdownlint' | 'katex' | 'mermaid' | 'platform'} DiagnosticSource
+ * @typedef {'markdownlint' | 'katex' | 'mermaid' | 'platform' | 'github-remote'} DiagnosticSource
+ * @typedef {'exact' | 'heuristic'} DiagnosticCertainty
  * @typedef {{ file: string | null, line: number, column: number, endLine?: number, endColumn?: number }} DiagnosticLocation
  * @typedef {{
  *   ruleId: string,
@@ -10,6 +11,7 @@
  *   source: DiagnosticSource,
  *   message: string,
  *   location: DiagnosticLocation,
+ *   certainty?: DiagnosticCertainty,
  * }} Diagnostic
  * @typedef {{
  *   id: CheckId,
@@ -20,13 +22,21 @@
  *   error?: { code: string, message: string, details?: any },
  * }} CheckResult
  * @typedef {{
+ *   schemaVersion: number,
  *   status: 'complete' | 'incomplete' | 'error',
  *   diagnostics: Diagnostic[],
  *   checks: CheckResult[],
+ *   coverage: {
+ *     performedChecks: string[],
+ *     skippedChecks: string[],
+ *     failedChecks: string[],
+ *     uncheckedFeatures: string[],
+ *   },
  * }} ValidationResult
  */
 
 export const CHECK_ORDER = /** @type {CheckId[]} */ (['markdownlint', 'math', 'mermaid', 'platform']);
+export const VALIDATION_SCHEMA_VERSION = 1;
 
 /** @param {any} a @param {any} b */
 function compareStrings(a, b) {
@@ -74,9 +84,10 @@ export function sortDiagnostics(diagnostics) {
  * Combines check results in fixed order. Any failed check makes the result an
  * error; otherwise any skipped check makes it incomplete.
  * @param {CheckResult[]} checks
+ * @param {{ uncheckedFeatures?: string[] }} [options]
  * @returns {ValidationResult}
  */
-export function combineChecks(checks) {
+export function combineChecks(checks, { uncheckedFeatures = [] } = {}) {
   const list = (Array.isArray(checks) ? checks : [])
     .filter((check) => check && typeof check === 'object')
     .slice()
@@ -100,7 +111,25 @@ export function combineChecks(checks) {
     status = 'incomplete';
   }
 
-  return { status, diagnostics, checks: list };
+  const idsWithStatus = (statuses) => list
+    .filter((check) => statuses.includes(check.status))
+    .map((check) => check.id);
+  const coverage = {
+    performedChecks: list
+      .filter((check) => check.status === 'passed' || check.status === 'findings')
+      .map((check) => check.id),
+    skippedChecks: idsWithStatus(['skipped']),
+    failedChecks: idsWithStatus(['failed']),
+    uncheckedFeatures: (Array.isArray(uncheckedFeatures) ? uncheckedFeatures : []).slice(),
+  };
+
+  return {
+    schemaVersion: VALIDATION_SCHEMA_VERSION,
+    status,
+    diagnostics,
+    checks: list,
+    coverage,
+  };
 }
 
 /**
