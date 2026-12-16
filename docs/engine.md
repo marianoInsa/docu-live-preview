@@ -248,7 +248,7 @@ Each Mermaid fence is validated independently with `mermaid.parse`; the engine n
 - Diagnostics contain only diagnostic data, never rendered diagram output.
 - Syntax errors are classified from parser error shapes (`hash` object, `UnknownDiagramError`, or `MermaidParseError`). Any other rejection, including an infrastructure or parser crash whose message happens to contain "parse error", becomes a failed `mermaid` check with `MERMAID_RUNTIME_ERROR`. A manager or parser infrastructure failure is never reported as clean.
 
-Diagnostic locations start from the opening fence location. Mermaid parser line/column offsets are applied when the error provides them. The relative line is the first available value from `error.hash.loc.first_line` (finite and at least `1`), a `line <number>` match in the error message, or `error.hash.line` (finite and at least `1`); otherwise it is `1`. The column is `error.hash.loc.first_column` when finite and at least `1`, otherwise `1`. Fences nested in lists and blockquotes resolve to the mapped fence location.
+Diagnostic locations start from the opening fence location. When the parser provides line/column offsets, they are floored before use: fractional lines and columns are truncated, not matched exactly. The relative line is the first available value from `error.hash.loc.first_line` (finite and at least `1`), a `line <number>` match in the error message, or `error.hash.line` (finite and at least `1`); otherwise it is `1`. Each value is floored. The column is `error.hash.loc.first_column` when finite and at least `1`, also floored, otherwise `1`. Fences nested in lists and blockquotes resolve to the mapped fence location.
 
 Node DOM setup and caveat:
 
@@ -256,6 +256,7 @@ Node DOM setup and caveat:
 - If `globalThis.window`, `globalThis.document`, and `globalThis.DOMParser` are all already defined, the check does not touch those globals and uses the existing environment as-is.
 - Otherwise, the check reads the adapter's `window`. If it is missing or has no `document`, the callback runs without installing any globals.
 - When the adapter window is available and all three globals are not already defined, the check saves the current property descriptors for all three globals, overwrites all three with the adapter's `window`, `window.document`, and `window.DOMParser`, binds the cached DOMPurify default export to the adapter window, and runs parsing. This means a partial set of existing globals (one or two of the three) is overwritten too. In a `finally` block it restores each saved descriptor or deletes the global that did not previously exist.
+- Parser critical sections are serialized by a module-level promise queue, so overlapping checks in the same process do not observe or restore each other's temporary globals. The DOMPurify binding is refreshed for each window. A failed parser run does not block later runs.
 - While async parsing is in progress, the temporary globals are visible to other code in the same Node process. The check restores them afterward and tests verify that they are removed, but concurrent code that inspects browser globals can observe them during parsing.
 
 ### GitHub platform rules
@@ -265,9 +266,9 @@ Only the `github` platform emits platform diagnostics. The default `docu` profil
 | Rule id | Severity | Source | Message | When emitted |
 | --- | --- | --- | --- | --- |
 | `platform/github/highlight-unsupported` | `warning` | `platform` | `GitHub Markdown does not support ==highlight==; markers will render literally.` | A `==highlight==` token is present |
-| `platform/github/raw-html-style-stripped` | `warning` | `platform` | `GitHub Markdown strips style attributes from raw HTML.` | A raw HTML token contains a `style` attribute |
+| `platform/github/raw-html-style-stripped` | `warning` | `platform` | `GitHub Markdown strips style attributes from raw HTML.` | A parsed raw HTML tag has a `style` attribute |
 
-Highlight and raw HTML markup inside inline code or fenced code is ignored. KaTeX-generated styles are not raw HTML tokens and do not trigger the style rule. Diagnostics use the token start location and respect `file` and CRLF input.
+Highlight and raw HTML markup inside inline code or fenced code is ignored. KaTeX-generated styles are not raw HTML tokens and do not trigger the style rule. Style-like text is ignored unless it is a real attribute on a parsed tag: quoted attribute values, text nodes, comments, and script or style bodies do not trigger the rule and are not rewritten. Diagnostics use the token start location and respect `file` and CRLF input.
 
 ## GitHub platform profile
 
@@ -343,7 +344,7 @@ For a non-null, non-undefined config:
 - Every other rule value must be a boolean or a non-null, non-array object.
 - If a rule object has its own `severity` property, it must be one of `error`, `warning`, or `info` (lowercase).
 
-Invalid config returns a failed `markdownlint` check with `error.code: 'INVALID_CONFIG'`, a message naming the offending key and JSON value, and `error.details: { key, value }`. For a bad severity, `key` is `RULE.severity`. For an invalid non-object config (such as an array, string, number, or boolean), `key` is `config`. Unknown rule ids are passed through and tolerated; they do not throw.
+Invalid config returns a failed `markdownlint` check with `error.code: 'INVALID_CONFIG'`, a message naming the offending key and JSON value, and `error.details: { key, value }`. For a bad severity, `key` is `RULE.severity`. For an invalid non-object config (such as an array, string, number, or boolean), `key` is `config`. Circular and BigInt values are formatted into JSON-safe diagnostics instead of throwing. Unknown rule ids are passed through and tolerated; they do not throw.
 
 ### Loading from disk
 
@@ -354,7 +355,7 @@ The engine accepts in-memory config objects only. There is no filesystem config 
 The UI creates one browser engine (`createMarkdownEngine()`) and uses `validate` with the selected platform.
 
 - Validation is debounced by `200` ms on edits and flushed on demand.
-- Empty or whitespace-only editor content clears validation immediately without calling the engine.
+- Empty or whitespace-only editor content at or below `LINT_MAX_CHARS` clears validation immediately without calling the engine. Larger whitespace-only content still runs validation so the size-limit `incomplete` status is shown.
 - `LINT_MAX_CHARS` is `100000`. The UI passes `maxLength: 100000`, so Markdown lint is skipped for longer documents while math, Mermaid, and platform checks still run. This produces an `incomplete` result if no check failed.
 - Outdated async validation results are ignored using a version counter.
 - Status display:
@@ -417,5 +418,5 @@ Failed result (aggregate `error`): an invalid lint config fails `markdownlint` w
 - There is no filesystem lint config loader yet.
 - `lint` is synchronous and can block on very large inputs; the UI skips lint above `100000` characters with an `incomplete` status.
 - `htmlToMarkdown` is a pragmatic converter, not a lossless round-trip serializer. Unsupported markup or attributes are dropped.
-- The UI skips validation entirely for empty or whitespace-only content and treats that as no status rather than a clean engine result.
-- `render` diagnostics are in collection order, not location order. Use `sortDiagnostics` from `src/engine/diagnostics.js` if a consumer needs deterministic location ordering.
+- The UI skips validation entirely for empty or whitespace-only content up to `LINT_MAX_CHARS` and treats that as no status rather than a clean engine result. Larger whitespace-only content is validated and can show an `incomplete` size-limit status.
+- `render` diagnostics are sorted deterministically by file, line, column, end position, source, rule id, and message. Use `sortDiagnostics` from `src/engine/diagnostics.js` if a consumer needs to re-sort a derived list.
