@@ -1,0 +1,26 @@
+[
+  {
+    "name": "highlight-literal",
+    "markdown": "# Title\n\n==highlight==\n"
+  },
+  {
+    "name": "raw-html-style-stripped",
+    "markdown": "# Title\n\n<span style=\"color:red\">red</span>\n"
+  },
+  {
+    "name": "heading-anchors",
+    "markdown": "# Hello, World!\n\n## Hello, World!\n"
+  },
+  {
+    "name": "alert",
+    "markdown": "# Title\n\n> [!NOTE]\n> Alert body\n"
+  },
+  {
+    "name": "math",
+    "markdown": "# Title\n\nInline $x^2$ math.\n"
+  },
+  {
+    "name": "mermaid",
+    "markdown": "# Title\n\n```mermaid\ngraph TD\nA-->B\n```\n"
+  }
+]

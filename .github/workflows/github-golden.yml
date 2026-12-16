@@ -1,0 +1,32 @@
+name: GitHub Golden
+
+on:
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  github-golden:
+    runs-on: ubuntu-latest
+    env:
+      HUSKY: 0
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Compare local GitHub fixtures with the Markdown API
+        run: node scripts/check-github-golden.mjs
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-golden-report
+          path: test/fixtures/github-golden.snapshot.json
+          if-no-files-found: ignore
