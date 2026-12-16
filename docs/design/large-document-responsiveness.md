@@ -24,7 +24,7 @@ At 125k, main-thread work blocks typing for multi-second stretches. Markdown lin
 
 ## Efficiency Budget
 
-- No single main-thread task above 100 ms during an edit at 125k; p95 under 50 ms.
+- No single main-thread task above 100 ms during an edit at 125k, and typing event-loop lag stays under 50 ms in the benchmark.
 - Typing key events stay responsive while render and validation run in workers.
 - Preview and validation eventually settle on the newest revision; stale results never overwrite newer state.
 - Wall-clock render/validation time is recorded but not forced below the baseline; correctness and non-blocking behavior come first.
