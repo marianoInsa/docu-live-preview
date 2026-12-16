@@ -42,3 +42,28 @@ test('stale large-document preview and validation cannot overwrite a newer edit'
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);
 });
+
+test('falls back to synchronous rendering and validation when Worker construction fails', async ({ page }) => {
+  test.setTimeout(120000);
+  await page.addInitScript(() => {
+    /** @type {any} */ (window).Worker = class {
+      constructor() {
+        throw new Error('Worker blocked by test');
+      }
+    };
+  });
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  const doc = createLargeDocument(25000);
+  await page.evaluate((value) => navigator.clipboard.writeText(value), doc.markdown);
+  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await page.keyboard.press('Control+A');
+  await page.keyboard.press('Control+V');
+
+  await expect(page.locator('#output')).toContainText(doc.sentinel, { timeout: 30000 });
+  await expect(page.locator('#output h1')).toHaveText('Large document 25000');
+  await expect(page.locator('#validation-status')).toHaveText('1 problem', { timeout: 30000 });
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});

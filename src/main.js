@@ -15,7 +15,7 @@ import {
     readPreviewBlockMap,
     reconcilePreviewBlocks,
 } from './preview-dom.js';
-import { createLatestWorkerTask } from './preview-runtime.js';
+import { blockCacheKey, createLatestWorkerTask } from './preview-runtime.js';
 import {
     getDocumentTitle,
     sanitizeFilename,
@@ -542,13 +542,14 @@ const init = () => {
 
         for (const block of rawBlocks) {
             if (state !== currentState || state.previewCancelled) return false;
-            let sanitized = getCachedBlock(block.rawHtml);
+            const cacheKey = blockCacheKey(block.rawHtml, compiled.headingIds);
+            let sanitized = getCachedBlock(cacheKey);
             if (sanitized === null) {
                 sanitized = sanitizeCompiledHtml(
                     { rawHtml: block.rawHtml, headingIds: compiled.headingIds },
                     { adapter: engineAdapter },
                 );
-                cacheBlock(block.rawHtml, sanitized);
+                cacheBlock(cacheKey, sanitized);
             }
             const occurrence = occurrences.get(sanitized) || 0;
             occurrences.set(sanitized, occurrence + 1);

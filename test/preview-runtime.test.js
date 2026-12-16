@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createLatestWorkerTask } from '../src/preview-runtime.js';
+import { blockCacheKey, createLatestWorkerTask } from '../src/preview-runtime.js';
 
 function createFakeWorker() {
     return {
@@ -22,6 +22,19 @@ function createFakeWorker() {
         },
     };
 }
+
+describe('block cache key', () => {
+    it('separates identical raw HTML with and without generated heading ids', () => {
+        const rawHtml = '<h1 id="title">Title</h1>\n';
+        expect(blockCacheKey(rawHtml, ['title'])).not.toBe(blockCacheKey(rawHtml, []));
+        expect(blockCacheKey(rawHtml, ['title'])).toBe(blockCacheKey(rawHtml, ['title', 'other']));
+    });
+
+    it('keeps the same key when unrelated heading ids are present elsewhere', () => {
+        const rawHtml = '<p>plain paragraph</p>\n';
+        expect(blockCacheKey(rawHtml, ['title'])).toBe(blockCacheKey(rawHtml, []));
+    });
+});
 
 describe('latest worker task', () => {
     it('cancels the previous task and terminates its worker when superseded', async () => {
@@ -95,6 +108,20 @@ describe('latest worker task', () => {
         expect(workers[0].terminated).toBe(true);
         await expect(task.run({ type: 'compile', markdown: 'b' })).rejects.toMatchObject({
             code: 'WORKER_DISPOSED',
+        });
+    });
+
+    it('rejects with WORKER_FAILED when worker construction throws', async () => {
+        const task = createLatestWorkerTask(() => {
+            throw new Error('CSP blocked worker');
+        });
+
+        await expect(task.run({ type: 'compile', markdown: 'x' })).rejects.toMatchObject({
+            code: 'WORKER_FAILED',
+            message: 'CSP blocked worker',
+        });
+        await expect(task.run({ type: 'compile', markdown: 'y' })).rejects.toMatchObject({
+            code: 'WORKER_FAILED',
         });
     });
 
