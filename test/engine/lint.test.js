@@ -221,6 +221,57 @@ describe('engine lint', () => {
     expect(() => engine.lint('# A\n', { config: { MD025: { severity: 3 } } })).not.toThrow();
   });
 
+  it('returns INVALID_CONFIG safely for circular and BigInt config values', () => {
+    const engine = createMarkdownEngine();
+    const circular = [];
+    circular.push(circular);
+
+    const circularResult = engine.lint('# A\n', {
+      config: { default: true, MD009: circular },
+    });
+    expect(circularResult.status).toBe('failed');
+    expect(circularResult.error.code).toBe('INVALID_CONFIG');
+    expect(circularResult.error.message).toContain('MD009');
+    expect(() => JSON.stringify(circularResult)).not.toThrow();
+
+    const bigintResult = engine.lint('# A\n', {
+      config: { default: true, MD009: 10n },
+    });
+    expect(bigintResult.status).toBe('failed');
+    expect(bigintResult.error.code).toBe('INVALID_CONFIG');
+    expect(bigintResult.error.message).toContain('10');
+    expect(() => JSON.stringify(bigintResult)).not.toThrow();
+  });
+
+  it('returns LINT_RUNTIME_ERROR when config inspection throws at the engine boundary', () => {
+    const engine = createMarkdownEngine();
+    const config = {};
+    Object.defineProperty(config, 'default', {
+      enumerable: true,
+      get() {
+        throw new Error('config getter exploded');
+      },
+    });
+
+    let result;
+    try {
+      result = engine.lint('# A\n', { config });
+    } catch {
+      result = 'threw';
+    }
+
+    expect(result).not.toBe('threw');
+    expect(result).toEqual({
+      id: 'markdownlint',
+      status: 'failed',
+      diagnostics: [],
+      error: {
+        code: 'LINT_RUNTIME_ERROR',
+        message: 'config getter exploded',
+      },
+    });
+  });
+
   it('returns failed LINT_RUNTIME_ERROR with original message when linting throws', () => {
     /** @type {any} */
     let result;

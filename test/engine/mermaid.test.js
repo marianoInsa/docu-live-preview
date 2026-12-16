@@ -383,3 +383,105 @@ describe('engine validate aggregation', () => {
     expect(unlimited.checks.find((c) => c.id === 'markdownlint').status).not.toBe('skipped');
   }, 15000);
 });
+
+describe('mermaid concurrency isolation', () => {
+  it('serializes concurrent parser DOM setup across engines', async () => {
+    const mermaid = (await import('mermaid')).default;
+    const events = [];
+    let active = 0;
+    let maxActive = 0;
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+    vi.spyOn(mermaid, 'parse').mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      events.push(typeof globalThis.window === 'undefined' ? 'start:no-dom' : 'start:with-dom');
+      if (events.filter((event) => event.startsWith('start')).length === 1) {
+        await firstGate;
+      }
+      active -= 1;
+      events.push('end');
+      return /** @type {any} */ (true);
+    });
+
+    const engineA = createNodeEngine();
+    const engineB = createNodeEngine();
+    const pendingA = engineA.validate(`# A\n\n${VALID}`);
+    try {
+      await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
+      expect(events[0]).toBe('start:with-dom');
+
+      const pendingB = engineB.validate(`# B\n\n${VALID}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.filter((event) => event.startsWith('start'))).toHaveLength(1);
+
+      releaseFirst();
+      const [a, b] = await Promise.all([pendingA, pendingB]);
+      expect([a.status, b.status]).toEqual(['complete', 'complete']);
+      expect([a.diagnostics, b.diagnostics]).toEqual([[], []]);
+      expect(maxActive).toBe(1);
+      expect(events).toEqual(['start:with-dom', 'end', 'start:with-dom', 'end']);
+    } finally {
+      releaseFirst();
+    }
+
+    expect(typeof globalThis.window).toBe('undefined');
+    expect(typeof globalThis.document).toBe('undefined');
+    expect(typeof globalThis.DOMParser).toBe('undefined');
+  }, 30000);
+
+  it('validates concurrent diagrams that require DOM globals and restores them', async () => {
+    expect(typeof globalThis.window).toBe('undefined');
+    const engineA = createNodeEngine();
+    const engineB = createNodeEngine();
+    const classMarkdown = [
+      '# A',
+      '',
+      '```mermaid',
+      'classDiagram',
+      'class Animal',
+      'Animal : +int age',
+      '```',
+      '',
+    ].join('\n');
+    const mindmapMarkdown = [
+      '# B',
+      '',
+      '```mermaid',
+      'mindmap',
+      '  root((root))',
+      '    Child',
+      '```',
+      '',
+    ].join('\n');
+
+    const [a, b] = await Promise.all([
+      engineA.validate(classMarkdown),
+      engineB.validate(mindmapMarkdown),
+    ]);
+
+    expect([a.status, b.status]).toEqual(['complete', 'complete']);
+    expect([a.diagnostics, b.diagnostics]).toEqual([[], []]);
+    expect(typeof globalThis.window).toBe('undefined');
+    expect(typeof globalThis.document).toBe('undefined');
+    expect(typeof globalThis.DOMParser).toBe('undefined');
+  }, 30000);
+
+  it('keeps the parser queue usable after a runtime failure', async () => {
+    const mermaid = (await import('mermaid')).default;
+    vi.spyOn(mermaid, 'parse').mockRejectedValueOnce(new Error('parser crashed'));
+    const engine = createNodeEngine();
+
+    const failed = await engine.validate(VALID);
+    expect(failed.checks.find((check) => check.id === 'mermaid').status).toBe('failed');
+
+    const recovered = await engine.validate(`# Title\n\n${VALID}`);
+    expect(recovered.status).toBe('complete');
+    expect(recovered.diagnostics).toEqual([]);
+    expect(typeof globalThis.window).toBe('undefined');
+    expect(typeof globalThis.document).toBe('undefined');
+    expect(typeof globalThis.DOMParser).toBe('undefined');
+  }, 30000);
+});

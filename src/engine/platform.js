@@ -1,6 +1,3 @@
-const STYLE_ATTRIBUTE = /\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/i;
-const STYLE_ATTRIBUTES = /\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi;
-
 export const PLATFORM_PROFILES = {
   docu: {
     id: 'docu',
@@ -46,12 +43,20 @@ export const PLATFORM_PROFILES = {
   },
 };
 
-export function stripStyleAttributes(html) {
-  return html.replace(STYLE_ATTRIBUTES, '');
-}
-
 function fallbackLocation(file) {
   return { file, line: 1, column: 1 };
+}
+
+/**
+ * Detects style attributes on parsed tags, ignoring style text inside comments,
+ * quoted attribute values, text nodes, and script/style bodies.
+ * @param {any} adapter
+ * @param {string} html
+ */
+function hasStyleAttribute(adapter, html) {
+  const template = adapter.document.createElement('template');
+  template.innerHTML = html;
+  return Boolean(template.content?.querySelector?.('[style]'));
 }
 
 function visitTokens(tokens, visit) {
@@ -72,9 +77,11 @@ function visitTokens(tokens, visit) {
 /**
  * Collects platform-specific diagnostics for a token tree.
  * @param {any[]} tokens
- * @param {{ platform?: string, locations?: WeakMap<object, any>, file?: string | null }} [options]
+ * @param {{ platform?: string, locations?: WeakMap<object, any>, file?: string | null, adapter?: any }} [options]
  */
-export function checkPlatform(tokens, { platform = 'docu', locations, file = null } = {}) {
+export function checkPlatform(tokens, {
+  platform = 'docu', locations, file = null, adapter,
+} = {}) {
   if (platform !== 'github') return [];
 
   const diagnostics = [];
@@ -91,7 +98,7 @@ export function checkPlatform(tokens, { platform = 'docu', locations, file = nul
       });
     } else if (token.type === 'html') {
       const html = typeof token.text === 'string' ? token.text : token.raw;
-      if (typeof html === 'string' && STYLE_ATTRIBUTE.test(html)) {
+      if (typeof html === 'string' && hasStyleAttribute(adapter, html)) {
         diagnostics.push({
           ruleId: 'platform/github/raw-html-style-stripped',
           severity: 'warning',

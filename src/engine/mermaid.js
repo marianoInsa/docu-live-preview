@@ -1,4 +1,5 @@
 import { sortDiagnostics } from './diagnostics.js';
+import { mapTokenLocations } from './positions.js';
 import { lexMarkdown } from './render.js';
 
 const MERMAID_CONFIG = {
@@ -54,24 +55,32 @@ const PARSER_GLOBALS = ['window', 'document', 'DOMParser'];
 
 /**
  * In Node, dompurify evaluates without a window and becomes a no-op factory.
- * Give its cached default export a working sanitizer bound to the adapter DOM
- * so Mermaid's label sanitization works without browser globals.
+ * Give its cached default export a working sanitizer bound to the current
+ * adapter DOM so Mermaid's label sanitization works without browser globals.
  * @param {any} win
  */
 async function ensureDomPurify(win) {
   const module = await import('dompurify');
   const purifier = module.default;
-  if (
-    typeof purifier !== 'function'
-    || typeof purifier.addHook === 'function'
-    || typeof purifier.sanitize === 'function'
-  ) {
-    return;
-  }
+  if (typeof purifier !== 'function') return;
   const working = purifier(win);
   if (typeof working.addHook === 'function') {
+    // Rebind every run so concurrent engines never reuse another window's sanitizer.
     Object.assign(purifier, working);
   }
+}
+
+let parserQueue = Promise.resolve();
+
+/**
+ * Serializes Mermaid parser critical sections so overlapping validate calls
+ * cannot observe or restore each other's temporary globals.
+ * @param {() => Promise<any>} task
+ */
+function withParserLock(task) {
+  const result = parserQueue.then(task, task);
+  parserQueue = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 /**
@@ -82,33 +91,35 @@ async function ensureDomPurify(win) {
  * @param {() => Promise<any>} callback
  */
 async function withParserDom(dom, callback) {
-  if (
-    typeof globalThis.window !== 'undefined'
-    && typeof globalThis.document !== 'undefined'
-    && typeof globalThis.DOMParser !== 'undefined'
-  ) {
-    return callback();
-  }
-  const win = dom?.window;
-  if (!win || !win.document) return callback();
-
-  /** @type {Array<{ key: string, descriptor: PropertyDescriptor | undefined }>} */
-  const saved = PARSER_GLOBALS.map((key) => ({
-    key,
-    descriptor: Object.getOwnPropertyDescriptor(globalThis, key),
-  }));
-  globalThis.window = win;
-  globalThis.document = win.document;
-  globalThis.DOMParser = win.DOMParser;
-  try {
-    await ensureDomPurify(win);
-    return await callback();
-  } finally {
-    for (const { key, descriptor } of saved) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete globalThis[key];
+  return withParserLock(async () => {
+    if (
+      typeof globalThis.window !== 'undefined'
+      && typeof globalThis.document !== 'undefined'
+      && typeof globalThis.DOMParser !== 'undefined'
+    ) {
+      return callback();
     }
-  }
+    const win = dom?.window;
+    if (!win || !win.document) return callback();
+
+    /** @type {Array<{ key: string, descriptor: PropertyDescriptor | undefined }>} */
+    const saved = PARSER_GLOBALS.map((key) => ({
+      key,
+      descriptor: Object.getOwnPropertyDescriptor(globalThis, key),
+    }));
+    globalThis.window = win;
+    globalThis.document = win.document;
+    globalThis.DOMParser = win.DOMParser;
+    try {
+      await ensureDomPurify(win);
+      return await callback();
+    } finally {
+      for (const { key, descriptor } of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalThis[key];
+      }
+    }
+  });
 }
 
 function relativeLine(error) {
@@ -158,13 +169,18 @@ function visitTokens(tokens, visit) {
 export async function checkMermaid(markdown, { file = null, dom } = {}) {
   let fences;
   try {
-    const { tokens, locations } = lexMarkdown(markdown, { file });
+    const { tokens } = lexMarkdown(markdown, { file, mapLocations: false });
     fences = [];
     visitTokens(tokens, (token) => {
-      if (!isMermaidFence(token)) return;
-      const location = locations.get(token) || { file, line: 1, column: 1 };
-      fences.push({ token, location });
+      if (isMermaidFence(token)) fences.push(token);
     });
+    if (fences.length > 0) {
+      const locations = mapTokenLocations(tokens, markdown, file);
+      fences = fences.map((token) => ({
+        token,
+        location: locations.get(token) || { file, line: 1, column: 1 },
+      }));
+    }
   } catch (error) {
     return runtimeFailure(error);
   }

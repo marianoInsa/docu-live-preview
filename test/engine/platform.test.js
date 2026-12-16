@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMarkdownEngine } from '../../src/engine/index.js';
 import { PLATFORM_PROFILES } from '../../src/engine/platform.js';
+import { sortDiagnostics } from '../../src/engine/diagnostics.js';
 
 const engine = createMarkdownEngine();
 
@@ -140,6 +141,58 @@ describe('github raw HTML style diagnostics', () => {
     expect(diagnostics).toEqual([]);
   });
 
+  it('ignores style text that is not a style attribute and leaves output unchanged', () => {
+    const samples = [
+      '<p title="uses style=x here">hi</p>',
+      '<div>\nstyle="color:red"\n</div>',
+      '<!-- <p style="x"> -->',
+      'Some text with style="color:red" only.',
+      '<script>"<p style=x>"</script>',
+      '<style>.a{content:"style=x"}</style>',
+    ];
+
+    for (const markdown of samples) {
+      const github = render(markdown, { platform: 'github' });
+      const docu = render(markdown);
+      expect(github.diagnostics, markdown).toEqual([]);
+      expect(github.html, markdown).toBe(docu.html);
+    }
+  });
+
+  it('strips style attributes from parsed raw HTML tags only', () => {
+    const markdown = [
+      '<!-- <p style="x"> -->',
+      '',
+      '<div title="style=x" style="color:red"><span style="font-weight:bold">x</span></div>',
+    ].join('\n');
+    const { html, diagnostics } = render(markdown, { platform: 'github' });
+
+    expect(diagnostics).toEqual([{
+      ruleId: 'platform/github/raw-html-style-stripped',
+      severity: 'warning',
+      source: 'platform',
+      message: expect.stringContaining('style'),
+      location: { file: null, line: 3, column: 1 },
+    }]);
+    const dom = toDom(html);
+    expect(dom.querySelector('[style]')).toBeNull();
+    expect(dom.querySelector('div')?.getAttribute('title')).toBe('style=x');
+    expect(dom.querySelector('span')?.textContent).toBe('x');
+  });
+
+  it('strips real style attributes from multiple inline tags', () => {
+    const { html, diagnostics } = render(
+      '<span style="color:red">x</span> <span style="color:blue">y</span>',
+      { platform: 'github' },
+    );
+
+    expect(diagnostics).toHaveLength(2);
+    const dom = toDom(html);
+    expect(dom.querySelector('[style]')).toBeNull();
+    expect(dom.textContent).toContain('x');
+    expect(dom.textContent).toContain('y');
+  });
+
   it('does not diagnose KaTeX generated styles', () => {
     const markdown = 'Inline $x^2$ math.\n\n$$\n\\frac{1}{2}\n$$';
     const { html, diagnostics } = render(markdown, { platform: 'github' });
@@ -171,6 +224,24 @@ describe('github rendering compatibility', () => {
     expect(p.textContent).toBe('hi');
     expect(p.hasAttribute('style')).toBe(false);
     expect(dom.querySelector('.katex [style]')).not.toBeNull();
+  });
+
+  it('returns render diagnostics sorted by location', () => {
+    const markdown = [
+      'Inline $\\frac{$ math',
+      '',
+      '==highlight==',
+      '',
+      '<p style="color:red">x</p>',
+    ].join('\n');
+    const { diagnostics } = render(markdown, { platform: 'github' });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual([
+      'katex/invalid-math',
+      'platform/github/highlight-unsupported',
+      'platform/github/raw-html-style-stripped',
+    ]);
+    expect(diagnostics).toEqual(sortDiagnostics(diagnostics));
   });
 
   it('emits no GitHub diagnostics for supported GFM features', () => {

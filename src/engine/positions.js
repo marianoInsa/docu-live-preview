@@ -16,15 +16,12 @@ function lineStarts(text) {
 }
 
 /**
- * @param {string} source
- * @param {number} offset
- * @param {string | null} [file]
+ * @param {number[]} starts
+ * @param {number} target
+ * @param {string | null} file
  * @returns {{ file: string | null, line: number, column: number }}
  */
-export function offsetToLocation(source, offset, file = null) {
-  const text = typeof source === 'string' ? source : '';
-  const target = Math.max(0, Math.min(Number.isFinite(offset) ? offset : 0, text.length));
-  const starts = lineStarts(text);
+function locationFromStarts(starts, target, file) {
   let low = 0;
   let high = starts.length - 1;
   while (low < high) {
@@ -36,17 +33,29 @@ export function offsetToLocation(source, offset, file = null) {
 }
 
 /**
+ * @param {string} source
+ * @param {number} offset
+ * @param {string | null} [file]
+ * @returns {{ file: string | null, line: number, column: number }}
+ */
+export function offsetToLocation(source, offset, file = null) {
+  const text = typeof source === 'string' ? source : '';
+  const target = Math.max(0, Math.min(Number.isFinite(offset) ? offset : 0, text.length));
+  return locationFromStarts(lineStarts(text), target, file);
+}
+
+/**
  * Finds a token whose raw text has container prefixes (list indentation,
  * blockquote markers) stripped from each line by Marked.
  * @param {string} normalized
  * @param {string} raw
  * @param {{ cursor: number, windowStart: number, windowEnd: number }} state
+ * @param {number[]} starts
  * @returns {{ start: number, end: number } | null}
  */
-function findPrefixedRange(normalized, raw, state) {
+function findPrefixedRange(normalized, raw, state, starts) {
   const rawLines = raw.split('\n');
   if (!rawLines[0]) return null;
-  const starts = lineStarts(normalized);
   const lines = starts.map((start, index) => {
     const end = index + 1 < starts.length ? starts[index + 1] - 1 : normalized.length;
     return { start, end, text: normalized.slice(start, end) };
@@ -84,8 +93,9 @@ function findPrefixedRange(normalized, raw, state) {
  */
 export function mapTokenLocations(tokens, source, file = null) {
   const normalized = normalizeSource(source);
+  const starts = lineStarts(normalized);
   const locations = new WeakMap();
-  const rootLocation = offsetToLocation(normalized, 0, file);
+  const rootLocation = locationFromStarts(starts, 0, file);
 
   /**
    * @param {any} token
@@ -110,7 +120,7 @@ export function mapTokenLocations(tokens, source, file = null) {
         end = index + raw.length;
         state.cursor = end;
       } else if (token.type === 'code') {
-        const prefixed = findPrefixedRange(normalized, raw, state);
+        const prefixed = findPrefixedRange(normalized, raw, state, starts);
         if (prefixed) {
           start = prefixed.start;
           end = prefixed.end;
@@ -119,7 +129,7 @@ export function mapTokenLocations(tokens, source, file = null) {
       }
     }
 
-    const location = start === -1 ? fallbackLocation : offsetToLocation(normalized, start, file);
+    const location = start === -1 ? fallbackLocation : locationFromStarts(starts, start, file);
     locations.set(token, location);
 
     const childState = start === -1

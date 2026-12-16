@@ -102,6 +102,28 @@ function findInvalidConfig(config) {
 }
 
 /**
+ * Clones an invalid config value into a JSON-safe form for the error message
+ * and details, so circular objects and BigInt never mask INVALID_CONFIG.
+ * @param {any} value
+ */
+function sanitizeConfigValue(value) {
+  const seen = new WeakSet();
+  try {
+    const json = JSON.stringify(value, (_key, item) => {
+      if (typeof item === 'bigint') return `${item}n`;
+      if (item && typeof item === 'object') {
+        if (seen.has(item)) return '[Circular]';
+        seen.add(item);
+      }
+      return item;
+    });
+    return json === undefined ? String(value) : JSON.parse(json);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
  * @param {string} markdown
  * @param {{
  *   config?: any,
@@ -124,14 +146,15 @@ export function lintMarkdown(markdown, {
     if (!invalid) effectiveConfig = { ...DEFAULT_LINT_CONFIG, ...config };
   }
   if (invalid) {
+    const value = sanitizeConfigValue(invalid.value);
     return {
       id: 'markdownlint',
       status: 'failed',
       diagnostics: [],
       error: {
         code: 'INVALID_CONFIG',
-        message: `Invalid lint config for "${invalid.key}": ${JSON.stringify(invalid.value)}`,
-        details: invalid,
+        message: `Invalid lint config for "${invalid.key}": ${JSON.stringify(value)}`,
+        details: { key: invalid.key, value },
       },
     };
   }

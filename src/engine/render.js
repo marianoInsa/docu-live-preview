@@ -1,8 +1,9 @@
 import { Marked, Renderer } from 'marked';
 import { get as getEmoji } from 'node-emoji';
 import { formatMathError, renderMath } from './math.js';
+import { sortDiagnostics } from './diagnostics.js';
 import { mapTokenLocations } from './positions.js';
-import { checkPlatform, stripStyleAttributes } from './platform.js';
+import { checkPlatform } from './platform.js';
 
 const ALERT_TITLES = {
   note: 'Note',
@@ -255,16 +256,10 @@ function hasInlineContent(tokens) {
 }
 
 class MarkdownRenderer extends Renderer {
-  constructor({ githubMode = false } = {}) {
+  constructor() {
     super();
-    this.githubMode = githubMode;
     this.usedSlugs = new Set();
     this.generatedHeadingIds = new Set();
-  }
-
-  html(token) {
-    const html = super.html(token);
-    return this.githubMode ? stripStyleAttributes(html) : html;
   }
 
   code(token) {
@@ -321,14 +316,30 @@ class MarkdownRenderer extends Renderer {
 
 const hookedPurifiers = new WeakSet();
 let generatedHeadingIds = new Set();
+let stripRawHtmlStyles = false;
 
-function getPurifier(adapter, headingIds) {
+function isKatexNode(node) {
+  let current = node;
+  while (current && current.nodeType === 1) {
+    const className = current.getAttribute?.('class') || '';
+    if (/(?:^|\s)katex(?:\s|$)/.test(className)) return true;
+    current = current.parentNode;
+  }
+  return false;
+}
+
+function getPurifier(adapter, headingIds, githubMode) {
   const purifier = adapter.createPurifier();
   generatedHeadingIds = headingIds;
+  stripRawHtmlStyles = githubMode;
   if (!hookedPurifiers.has(purifier)) {
     // DOMPurify strips id/name values that match document properties (e.g. "title").
     // Keep ids we generated for headings so internal links still resolve.
     purifier.addHook('uponSanitizeAttribute', (node, data) => {
+      if (data.attrName === 'style' && stripRawHtmlStyles && !isKatexNode(node)) {
+        data.keepAttr = false;
+        return;
+      }
       if (data.attrName !== 'id' || !generatedHeadingIds.has(data.attrValue)) return;
       const tagName = (node.tagName || node.nodeName || '').toLowerCase();
       if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
@@ -354,14 +365,14 @@ function createMarked(mathContext) {
 /**
  * Lexes Markdown with the same extensions used for rendering and maps token locations.
  * @param {string} markdown
- * @param {{ file?: string | null, diagnostics?: any[] }} [options]
+ * @param {{ file?: string | null, diagnostics?: any[], mapLocations?: boolean }} [options]
  */
-export function lexMarkdown(markdown, { file = null, diagnostics = [] } = {}) {
+export function lexMarkdown(markdown, { file = null, diagnostics = [], mapLocations = true } = {}) {
   const input = typeof markdown === 'string' ? markdown : '';
   const mathContext = { diagnostics, file, locations: new WeakMap() };
   const marked = createMarked(mathContext);
   const tokens = marked.lexer(input);
-  const locations = mapTokenLocations(tokens, input, file);
+  const locations = mapLocations ? mapTokenLocations(tokens, input, file) : null;
   return { tokens, locations };
 }
 
@@ -376,12 +387,17 @@ export function renderMarkdown(markdown, { adapter, platform = 'docu', file = nu
   const marked = createMarked(mathContext);
   const tokens = marked.lexer(input);
   mathContext.locations = mapTokenLocations(tokens, input, file);
-  diagnostics.push(...checkPlatform(tokens, { platform, locations: mathContext.locations, file }));
-  const renderer = new MarkdownRenderer({ githubMode: platform === 'github' });
+  diagnostics.push(...checkPlatform(tokens, {
+    platform,
+    locations: mathContext.locations,
+    file,
+    adapter,
+  }));
+  const renderer = new MarkdownRenderer();
   const rawHtml = marked.parser(tokens, { ...marked.defaults, renderer });
-  const purifier = getPurifier(adapter, renderer.generatedHeadingIds);
+  const purifier = getPurifier(adapter, renderer.generatedHeadingIds, platform === 'github');
   return {
     html: purifier.sanitize(/** @type {string} */ (rawHtml)),
-    diagnostics,
+    diagnostics: sortDiagnostics(diagnostics),
   };
 }
