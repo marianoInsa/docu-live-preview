@@ -259,17 +259,35 @@ const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title']);
 
 function findTagEnd(html, start) {
   let quote = '';
+  let afterEquals = false;
   for (let index = start; index < html.length; index += 1) {
     const char = html[index];
     if (quote) {
       if (char === quote) quote = '';
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '>') {
-      return index;
+      continue;
+    }
+    if (char === '>') return index;
+    if (char === '=') {
+      afterEquals = true;
+      continue;
+    }
+    if (afterEquals) {
+      if (char === '"' || char === "'") quote = char;
+      else if (!/\s/.test(char)) afterEquals = false;
     }
   }
   return -1;
+}
+
+function findCommentEnd(html, start) {
+  if (html.startsWith('<!-->', start)) return start + 5;
+  if (html.startsWith('<!--->', start)) return start + 6;
+  const normal = html.indexOf('-->', start + 4);
+  const bang = html.indexOf('--!>', start + 4);
+  let end = -1;
+  if (normal !== -1) end = normal + 3;
+  if (bang !== -1 && (end === -1 || bang + 4 < end)) end = bang + 4;
+  return end;
 }
 
 function cleanStartTag(tag) {
@@ -284,7 +302,7 @@ function cleanStartTag(tag) {
       result += whitespace;
       break;
     }
-    if (tag[index] === '/') {
+    if (tag[index] === '/' || tag[index] === '=') {
       result += whitespace + tag[index];
       index += 1;
       continue;
@@ -308,7 +326,7 @@ function cleanStartTag(tag) {
     }
     const rawAttribute = tag.slice(nameStart, end);
     if (name.toLowerCase() !== 'style') result += whitespace + rawAttribute;
-    index = end;
+    index = end > nameStart ? end : nameStart + 1;
   }
   return `${result}>`;
 }
@@ -325,10 +343,13 @@ function stripStylesFromHtml(html) {
     result += html.slice(index, tagStart);
 
     if (html.startsWith('<!--', tagStart)) {
-      const end = html.indexOf('-->', tagStart + 4);
-      const stop = end === -1 ? html.length : end + 3;
-      result += html.slice(tagStart, stop);
-      index = stop;
+      const end = findCommentEnd(html, tagStart);
+      if (end === -1) {
+        result += html.slice(tagStart);
+        break;
+      }
+      result += html.slice(tagStart, end);
+      index = end;
       continue;
     }
     if (html.startsWith('</', tagStart) || html.startsWith('<!', tagStart) || html.startsWith('<?', tagStart)) {

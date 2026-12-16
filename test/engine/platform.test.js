@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createMarkdownEngine } from '../../src/engine/index.js';
 import { PLATFORM_PROFILES } from '../../src/engine/platform.js';
@@ -206,6 +209,49 @@ describe('github raw HTML style diagnostics', () => {
     expect(dom.querySelectorAll('span')[1]?.textContent).toBe('y');
     expect(dom.textContent).toContain('x');
     expect(dom.textContent).toContain('y');
+  });
+
+  it('strips styles from tags with apostrophes in unquoted attributes', () => {
+    const { html, diagnostics } = render(
+      '<p title=it\'s style="color:red">x</p>',
+      { platform: 'github' },
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    const p = toDom(html).querySelector('p');
+    expect(p?.hasAttribute('style')).toBe(false);
+    expect(p?.getAttribute('title')).toBe("it's");
+  });
+
+  it('strips styles after short and bang comment terminators', () => {
+    const { html, diagnostics } = render(
+      '<!-- --!><p style="color:red">x</p>\n\n<!--><p style="color:blue">y</p>\n\n<!---><p style="color:green">z</p>',
+      { platform: 'github' },
+    );
+
+    expect(diagnostics.length).toBeGreaterThan(0);
+    const dom = toDom(html);
+    expect(dom.querySelector('[style]')).toBeNull();
+    expect(dom.querySelectorAll('p')[0]?.textContent).toBe('x');
+    expect(dom.querySelectorAll('p')[1]?.textContent).toBe('y');
+    expect(dom.querySelectorAll('p')[2]?.textContent).toBe('z');
+  });
+
+  it('handles unquoted apostrophes without hanging the renderer', () => {
+    const entry = pathToFileURL(join(process.cwd(), 'src', 'engine', 'node.js')).href;
+    const script = [
+      `import { createNodeEngine } from ${JSON.stringify(entry)};`,
+      "const { html } = createNodeEngine().render(\"<p title=it's style='color:red'>a</p>\\n<p>bob's</p>\", { platform: 'github' });",
+      "if (html.includes('style=')) process.exit(2);",
+      "console.log('ok');",
+    ].join('\n');
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('ok');
   });
 
   it('keeps split block raw HTML wrappers open around their body', () => {
