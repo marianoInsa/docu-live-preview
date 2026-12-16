@@ -4,6 +4,7 @@ import { verifyGitHubRemote } from '../src/engine/github-remote.js';
 
 const fixturesPath = resolve('test/fixtures/github-golden.json');
 const snapshotPath = resolve('test/fixtures/github-golden.snapshot.json');
+const reportPath = resolve('github-golden-report.json');
 const update = process.argv.includes('--update');
 const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || undefined;
 const context = process.env.GITHUB_REPOSITORY || undefined;
@@ -24,27 +25,32 @@ for (const fixture of fixtures) {
 }
 
 const report = JSON.stringify(results, null, 2);
+writeFileSync(reportPath, `${report}\n`);
+
+if (failed) {
+  console.error(report);
+  console.error('GitHub golden run failed; snapshot was not modified.');
+  process.exit(1);
+}
 
 if (update) {
   writeFileSync(snapshotPath, `${report}\n`);
   console.log(`Updated ${snapshotPath}`);
-} else {
-  let snapshot = null;
-  try {
-    snapshot = readFileSync(snapshotPath, 'utf8').trim();
-  } catch {
-    // First run: print the report so it can be reviewed and stored with --update.
-  }
-  if (snapshot === null) {
-    console.log(report);
-    console.error('No snapshot found. Review the report and rerun with --update to store it.');
-  } else if (snapshot !== report) {
-    console.error('GitHub golden report changed:');
-    console.error(report);
-    process.exit(1);
-  } else {
-    console.log('GitHub golden snapshot matches.');
-  }
+  process.exit(0);
 }
 
-if (failed) process.exit(1);
+let snapshot;
+try {
+  snapshot = readFileSync(snapshotPath, 'utf8').trim();
+} catch {
+  console.error('Missing GitHub golden snapshot. Run with --update to create it.');
+  process.exit(1);
+}
+
+if (snapshot !== report) {
+  console.error('GitHub golden report changed:');
+  console.error(report);
+  process.exit(1);
+}
+
+console.log('GitHub golden snapshot matches.');
