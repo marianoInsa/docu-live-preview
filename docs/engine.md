@@ -32,6 +32,10 @@ const engine = createNodeEngine({ platform: 'github' });
 
 `createNodeEngine(options)` accepts `platform` and `lintConfig` and creates a `createMarkdownEngine` with a JSDOM-backed adapter. It creates one JSDOM window per engine (with URL `http://localhost/`) and caches a DOMPurify instance bound to that window.
 
+Mermaid syntax validation runs in an isolated `node:worker_threads` pool. Each worker owns its JSDOM, DOMPurify, and Mermaid instance, so the main Node process never installs browser globals and concurrent validations are not serialized by a process-wide lock. Workers are created lazily (up to `min(4, availableParallelism())`), are unref'ed while idle, and do not keep a process alive after validation completes. `createNodeEngine()` also returns `close()`, which terminates idle workers and rejects queued work; call it when a long-running host discards engines. Worker startup failures and unavailable worker threads become failed `mermaid` checks with `MERMAID_RUNTIME_ERROR`. See [Mermaid Worker Validation Design](design/mermaid-worker-validation.md) for alternatives, measurements, and limitations.
+
+The browser engine path and the fallback parser used by custom DOM adapters keep the shared Mermaid lock so browser preview and validation cannot replace each other's Mermaid configuration.
+
 `src/engine/node.js` is the only engine module that imports `jsdom`. The browser entry `src/engine/index.js` and the UI (`src/main.js`) do not import it, so JSDOM stays out of the browser bundle.
 
 ### DOM adapter shape
