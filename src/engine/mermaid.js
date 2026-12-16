@@ -1,6 +1,7 @@
 import { sortDiagnostics } from './diagnostics.js';
 import { mapTokenLocations } from './positions.js';
 import { lexMarkdown } from './render.js';
+import { collectMermaidFences } from './mermaid-fences.js';
 
 const MERMAID_CONFIG = {
   startOnLoad: false,
@@ -141,52 +142,14 @@ function parserColumn(error) {
   return Number.isFinite(column) && column >= 1 ? Math.floor(column) : 1;
 }
 
-function isMermaidFence(token) {
-  if (token.type !== 'code') return false;
-  const firstLangWord = String(token.lang || '').trim().split(/\s+/)[0].toLowerCase();
-  return firstLangWord === 'mermaid';
-}
-
-function visitTokens(tokens, visit) {
-  for (const token of tokens || []) {
-    if (!token || typeof token !== 'object') continue;
-    visit(token);
-    if (Array.isArray(token.tokens)) visitTokens(token.tokens, visit);
-    if (Array.isArray(token.items)) visitTokens(token.items, visit);
-    if (Array.isArray(token.header)) visitTokens(token.header, visit);
-    if (Array.isArray(token.rows)) {
-      for (const row of token.rows) {
-        if (Array.isArray(row)) visitTokens(row, visit);
-      }
-    }
-  }
-}
-
 /**
- * @param {string} markdown
+ * Validates already-collected Mermaid fences and maps parser offsets to their locations.
+ * @param {Array<{ text: string, location: any }>} fences
  * @param {{ file?: string | null, dom?: any }} [options]
  * @returns {Promise<import('./diagnostics.js').CheckResult>}
  */
-export async function checkMermaid(markdown, { file = null, dom } = {}) {
-  let fences;
-  try {
-    const { tokens } = lexMarkdown(markdown, { file, mapLocations: false });
-    fences = [];
-    visitTokens(tokens, (token) => {
-      if (isMermaidFence(token)) fences.push(token);
-    });
-    if (fences.length > 0) {
-      const locations = mapTokenLocations(tokens, markdown, file);
-      fences = fences.map((token) => ({
-        token,
-        location: locations.get(token) || { file, line: 1, column: 1 },
-      }));
-    }
-  } catch (error) {
-    return runtimeFailure(error);
-  }
-
-  if (fences.length === 0) {
+export async function checkMermaidFences(fences, { file = null, dom } = {}) {
+  if (!Array.isArray(fences) || fences.length === 0) {
     return { id: 'mermaid', status: 'passed', diagnostics: [] };
   }
 
@@ -196,9 +159,9 @@ export async function checkMermaid(markdown, { file = null, dom } = {}) {
       const mermaid = await loadMermaid();
       mermaid.initialize(MERMAID_CONFIG);
       const found = [];
-      for (const { token, location } of fences) {
+      for (const { text, location } of fences) {
         try {
-          await mermaid.parse(token.text);
+          await mermaid.parse(text);
         } catch (error) {
           if (!isSyntaxError(error)) throw error;
           const message = errorMessage(error).replace(/\s+/g, ' ').trim()
@@ -228,4 +191,25 @@ export async function checkMermaid(markdown, { file = null, dom } = {}) {
     status: sorted.length > 0 ? 'findings' : 'passed',
     diagnostics: sorted,
   };
+}
+
+/**
+ * @param {string} markdown
+ * @param {{ file?: string | null, dom?: any }} [options]
+ * @returns {Promise<import('./diagnostics.js').CheckResult>}
+ */
+export async function checkMermaid(markdown, { file = null, dom } = {}) {
+  let fences;
+  try {
+    const { tokens } = lexMarkdown(markdown, { file, mapLocations: false });
+    fences = collectMermaidFences(tokens, null, file);
+    if (fences.length > 0) {
+      const locations = mapTokenLocations(tokens, markdown, file);
+      fences = collectMermaidFences(tokens, locations, file);
+    }
+  } catch (error) {
+    return runtimeFailure(error);
+  }
+
+  return checkMermaidFences(fences, { file, dom });
 }
