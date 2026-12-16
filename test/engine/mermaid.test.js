@@ -384,106 +384,93 @@ describe('engine validate aggregation', () => {
   }, 15000);
 });
 
-describe('mermaid concurrency isolation', () => {
-  it('serializes concurrent parser DOM setup across engines', async () => {
-    const mermaid = (await import('mermaid')).default;
-    const events = [];
-    let active = 0;
-    let maxActive = 0;
-    let releaseFirst;
-    const firstGate = new Promise((resolve) => {
-      releaseFirst = resolve;
-    });
-    vi.spyOn(mermaid, 'parse').mockImplementation(async () => {
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      events.push(typeof globalThis.window === 'undefined' ? 'start:no-dom' : 'start:with-dom');
-      if (events.filter((event) => event.startsWith('start')).length === 1) {
-        await firstGate;
-      }
-      active -= 1;
-      events.push('end');
-      return /** @type {any} */ (true);
-    });
-
-    const engineA = createNodeEngine();
-    const engineB = createNodeEngine();
-    const pendingA = engineA.validate(`# A\n\n${VALID}`);
+describe('mermaid worker isolation', () => {
+  it('validates concurrent diagrams across engines without main-process globals', async () => {
+    expect(typeof globalThis.window).toBe('undefined');
+    expect(typeof globalThis.document).toBe('undefined');
+    expect(typeof globalThis.DOMParser).toBe('undefined');
+    const engines = [createNodeEngine(), createNodeEngine(), createNodeEngine()];
+    const markdowns = [
+      `# Flow\n\n${VALID}`,
+      '# Class\n\n```mermaid\nclassDiagram\nclass Animal\nAnimal : +int age\n```\n',
+      '# Gantt\n\n```mermaid\ngantt\ntitle Plan\ntask :a1, 2020-01-01, 30d\n```\n',
+      '# Mindmap\n\n```mermaid\nmindmap\n  root((root))\n    Child\n```\n',
+    ];
     try {
-      await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
-      expect(events[0]).toBe('start:with-dom');
-
-      const pendingB = engineB.validate(`# B\n\n${VALID}`);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(events.filter((event) => event.startsWith('start'))).toHaveLength(1);
-
-      releaseFirst();
-      const [a, b] = await Promise.all([pendingA, pendingB]);
-      expect([a.status, b.status]).toEqual(['complete', 'complete']);
-      expect([a.diagnostics, b.diagnostics]).toEqual([[], []]);
-      expect(maxActive).toBe(1);
-      expect(events).toEqual(['start:with-dom', 'end', 'start:with-dom', 'end']);
+      const results = await Promise.all(markdowns.map((markdown, index) => (
+        engines[index % engines.length].validate(markdown, { file: `doc-${index}.md` })
+      )));
+      for (const result of results) {
+        expect(result.status).toBe('complete');
+        expect(result.diagnostics).toEqual([]);
+      }
+      expect(typeof globalThis.window).toBe('undefined');
+      expect(typeof globalThis.document).toBe('undefined');
+      expect(typeof globalThis.DOMParser).toBe('undefined');
     } finally {
-      releaseFirst();
+      await Promise.all(engines.map((engine) => engine.close()));
     }
-
-    expect(typeof globalThis.window).toBe('undefined');
-    expect(typeof globalThis.document).toBe('undefined');
-    expect(typeof globalThis.DOMParser).toBe('undefined');
   }, 30000);
 
-  it('validates concurrent diagrams that require DOM globals and restores them', async () => {
-    expect(typeof globalThis.window).toBe('undefined');
+  it('reports invalid diagrams from concurrent engines and recovers after failures', async () => {
     const engineA = createNodeEngine();
     const engineB = createNodeEngine();
-    const classMarkdown = [
-      '# A',
-      '',
-      '```mermaid',
-      'classDiagram',
-      'class Animal',
-      'Animal : +int age',
-      '```',
-      '',
-    ].join('\n');
-    const mindmapMarkdown = [
-      '# B',
-      '',
-      '```mermaid',
-      'mindmap',
-      '  root((root))',
-      '    Child',
-      '```',
-      '',
-    ].join('\n');
-
-    const [a, b] = await Promise.all([
-      engineA.validate(classMarkdown),
-      engineB.validate(mindmapMarkdown),
-    ]);
-
-    expect([a.status, b.status]).toEqual(['complete', 'complete']);
-    expect([a.diagnostics, b.diagnostics]).toEqual([[], []]);
-    expect(typeof globalThis.window).toBe('undefined');
-    expect(typeof globalThis.document).toBe('undefined');
-    expect(typeof globalThis.DOMParser).toBe('undefined');
+    try {
+      const [a, b, c] = await Promise.all([
+        engineA.validate(`# A\n\n${BROKEN_LINE_1}`),
+        engineB.validate(`# B\n\n${VALID}`),
+        engineA.validate('# C\n\n```mermaid\nclassDiagram\nclass A {\n```\n'),
+      ]);
+      expect(a.checks.find((check) => check.id === 'mermaid').status).toBe('findings');
+      expect(b.status).toBe('complete');
+      expect(b.diagnostics).toEqual([]);
+      expect(c.checks.find((check) => check.id === 'mermaid').status).toBe('findings');
+      expect(typeof globalThis.window).toBe('undefined');
+    } finally {
+      await Promise.all([engineA.close(), engineB.close()]);
+    }
   }, 30000);
 
-  it('keeps the parser queue usable after a runtime failure', async () => {
-    const mermaid = (await import('mermaid')).default;
-    vi.spyOn(mermaid, 'parse').mockRejectedValueOnce(new Error('parser crashed'));
-    const engine = createNodeEngine();
+  it('reports failed checks when the parser runtime fails and still validates later work', async () => {
+    let shouldFail = true;
+    const engine = createMarkdownEngine({
+      dom: { createPurifier: () => ({ sanitize: (html) => html, addHook() {} }) },
+      mermaidParser: async () => {
+        if (shouldFail) throw new Error('pool crashed');
+        return [];
+      },
+    });
 
     const failed = await engine.validate(VALID);
-    expect(failed.checks.find((check) => check.id === 'mermaid').status).toBe('failed');
+    expect(failed.checks.find((check) => check.id === 'mermaid')).toMatchObject({
+      status: 'failed',
+      error: { code: 'MERMAID_RUNTIME_ERROR', message: 'pool crashed' },
+    });
 
-    const recovered = await engine.validate(`# Title\n\n${VALID}`);
-    expect(recovered.status).toBe('complete');
-    expect(recovered.diagnostics).toEqual([]);
-    expect(typeof globalThis.window).toBe('undefined');
-    expect(typeof globalThis.document).toBe('undefined');
-    expect(typeof globalThis.DOMParser).toBe('undefined');
-  }, 30000);
+    shouldFail = false;
+    const recovered = await engine.validate(VALID);
+    expect(recovered.checks.find((check) => check.id === 'mermaid').status).toBe('passed');
+  });
+
+  it('returns failed mermaid checks when worker threads are unavailable', async () => {
+    const { createMermaidPool } = await import('../../src/engine/mermaid-pool.js');
+    const pool = createMermaidPool({
+      loadWorkerThreads: async () => {
+        throw new Error('worker_threads restricted');
+      },
+    });
+    const engine = createMarkdownEngine({
+      dom: { createPurifier: () => ({ sanitize: (html) => html, addHook() {} }) },
+      mermaidParser: (fences, file) => pool.run(fences, file),
+    });
+
+    const result = await engine.validate(VALID);
+    const check = result.checks.find((item) => item.id === 'mermaid');
+    expect(check.status).toBe('failed');
+    expect(check.error.code).toBe('MERMAID_RUNTIME_ERROR');
+    expect(check.error.message).toContain('worker startup failed');
+    await pool.close();
+  });
 
   it('serializes shared lock tasks and recovers after a failure', async () => {
     const events = [];
