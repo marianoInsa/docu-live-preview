@@ -15,7 +15,7 @@ Local rules are context-independent. GitHub behavior can vary between repository
 | `==highlight==` | Diagnosed as unsupported; preview renders `<mark>` as a local approximation | Exact for diagnosed GitHub incompatibility; preview is heuristic | Local diagnostic + optional remote |
 | Raw HTML `style` attributes | Stripped in GitHub preview and diagnosed | Exact for the GitHub incompatibility rule | Local diagnostic + optional remote |
 | Raw HTML sanitizer allowlist | DOMPurify sanitizes preview output; `hast-util-sanitize` default schema is a test reference only | Heuristic | Optional remote |
-| Heading anchors | GitHub mode uses `github-slugger` for heading ids, punctuation, emoji and duplicate suffixes | Exact for the slugger contract, context may vary | Local unit tests + optional remote |
+| Heading anchors | GitHub mode uses `github-slugger` for heading ids, punctuation, emoji and duplicate suffixes (`renderCertainty: exact`) | Exact for the slugger contract, context may vary | Local unit tests + optional remote |
 | Alerts, math, Mermaid, tables, task lists | Parsed and previewed locally | Heuristic for GitHub output | Optional remote |
 | Emoji shortcodes | Local `node-emoji` lookup | Heuristic; GitHub emoji set may differ | Optional remote |
 
@@ -43,7 +43,7 @@ Additive fields may be added in a future schema version. Removing or changing th
 - Opt-in only: callers decide when to send document text. Document text leaves the machine, so private content requires explicit user consent.
 - Optional token: sent as `Authorization: Bearer <token>`; tokens are never included in returned diagnostics or error messages.
 - Failures (`GITHUB_REMOTE_AUTH_ERROR`, `GITHUB_REMOTE_RATE_LIMIT`, `GITHUB_REMOTE_FORBIDDEN`, `GITHUB_REMOTE_HTTP_ERROR`, `GITHUB_REMOTE_NETWORK_ERROR`, `GITHUB_REMOTE_TIMEOUT`, `GITHUB_REMOTE_RUNTIME_ERROR`) return `status: 'failed'`; empty documents return `status: 'skipped'`. Neither is ever clean.
-- HTML inspection reports literal unsupported markers (`==highlight==`, raw math delimiters) and stripped raw HTML tags or `style`/`class`/`id`/`on*` attributes as findings. Code blocks are ignored.
+- HTML inspection reports literal unsupported markers (`==highlight==`, raw math delimiters) and stripped raw HTML tags or `style`/`class`/`id`/`on*` attributes as findings. Code blocks are ignored. The inspection is pattern-based and heuristic; for example, distant currency amounts with dollar signs can look like literal math, so findings are warnings, not exact parity guarantees.
 - Tests use mocked fetch responses and perform no network access.
 
 ## Golden Master Procedure
@@ -51,8 +51,8 @@ Additive fields may be added in a future schema version. Removing or changing th
 `test/fixtures/github-golden.json` contains edge-case fixtures (highlight, style, heading anchors, alert, math, Mermaid). Local tests remain deterministic and offline. The scheduled/opt-in workflow `.github/workflows/github-golden.yml` and `npm run github:golden` compare fixtures with the real Markdown API:
 
 1. Run with `GITHUB_TOKEN` (and optionally `GITHUB_REPOSITORY` for context) outside normal PR CI.
-2. Review the printed report. Network or API failures fail the run explicitly.
-3. To accept changed output, run `node scripts/check-github-golden.mjs --update`, review the snapshot diff in `test/fixtures/github-golden.snapshot.json`, and commit it with the fixture change.
-4. Normal pull-request CI never depends on GitHub's API.
+2. Review `github-golden-report.json` (also uploaded as a workflow artifact). The script compares the report with the committed `test/fixtures/github-golden.snapshot.json` and fails when it is missing or different. Network or API failures fail the run and never overwrite the snapshot.
+3. To accept changed output, run `node scripts/check-github-golden.mjs --update`, review the snapshot diff, and commit it with the fixture change.
+4. An offline test checks that fixtures and snapshot stay well-formed and ordered. Normal pull-request CI never depends on GitHub's API.
 
 The workflow uses the scoped `GITHUB_TOKEN` secret and uploads only the non-secret report.

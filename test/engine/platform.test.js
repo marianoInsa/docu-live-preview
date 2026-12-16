@@ -51,8 +51,8 @@ describe('platform profiles', () => {
     expect(github.ruleCertainty).toMatchObject({
       'platform/github/highlight-unsupported': 'exact',
       'platform/github/raw-html-style-stripped': 'exact',
-      'platform/github/heading-anchor': 'exact',
     });
+    expect(github.renderCertainty).toEqual({ 'heading-anchors': 'exact' });
   });
 
   it('uses GitHub-compatible heading anchors in github mode', () => {

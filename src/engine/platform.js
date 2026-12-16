@@ -42,7 +42,9 @@ export const PLATFORM_PROFILES = {
     ruleCertainty: {
       'platform/github/highlight-unsupported': 'exact',
       'platform/github/raw-html-style-stripped': 'exact',
-      'platform/github/heading-anchor': 'exact',
+    },
+    renderCertainty: {
+      'heading-anchors': 'exact',
     },
   },
 };

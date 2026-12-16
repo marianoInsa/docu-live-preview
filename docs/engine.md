@@ -306,7 +306,8 @@ The `github` profile records:
 - `transforms`: `raw-html-style-stripped`.
 - `renderDifferences`: `math`.
 - `notGuaranteed`: `sanitization-parity`, `emoji-set`, `math-context-rendering`, `alert-context-rendering`, `mermaid-context-rendering`.
-- `ruleCertainty`: `platform/github/highlight-unsupported`, `platform/github/raw-html-style-stripped`, and `platform/github/heading-anchor` are `exact`.
+- `ruleCertainty`: `platform/github/highlight-unsupported` and `platform/github/raw-html-style-stripped` are `exact`.
+- `renderCertainty`: `heading-anchors` is `exact` (render behavior, not a diagnostic rule).
 
 The `docu` profile supports `commonmark`, `gfm`, `tables`, `task-lists`, `alerts`, `mermaid-fences`, `math`, `highlight`, `raw-html-styles`, and `emoji`, and has empty `unsupported`, `transforms`, `renderDifferences`, and `notGuaranteed` lists.
 
