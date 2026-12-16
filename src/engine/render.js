@@ -265,6 +265,9 @@ function stripStylesFromRawHtml(adapter, html) {
 }
 
 class MarkdownRenderer extends Renderer {
+  /**
+   * @param {{ adapter?: any, githubMode?: boolean }} [options]
+   */
   constructor({ adapter, githubMode = false } = {}) {
     super();
     this.adapter = adapter;
