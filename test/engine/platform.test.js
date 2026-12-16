@@ -202,6 +202,19 @@ describe('github raw HTML style diagnostics', () => {
     expect(html).toContain('style=');
   });
 
+  it('strips raw HTML styles even when the markup uses a katex class', () => {
+    const { html, diagnostics } = render(
+      '<span class="katex"><b style="color:red">raw</b></span>',
+      { platform: 'github' },
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].ruleId).toBe('platform/github/raw-html-style-stripped');
+    const dom = toDom(html);
+    expect(dom.querySelector('[style]')).toBeNull();
+    expect(dom.textContent.trim()).toBe('raw');
+  });
+
   it('ignores style markup inside inline code and fenced code', () => {
     const markdown = [
       'Inline `<span style="color: red">x</span>` code.',

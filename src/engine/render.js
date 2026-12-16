@@ -255,11 +255,28 @@ function hasInlineContent(tokens) {
   });
 }
 
+function stripStylesFromRawHtml(adapter, html) {
+  const template = adapter.document.createElement('template');
+  template.innerHTML = html;
+  const styled = template.content.querySelectorAll('[style]');
+  if (styled.length === 0) return html;
+  for (const element of styled) element.removeAttribute('style');
+  return template.innerHTML;
+}
+
 class MarkdownRenderer extends Renderer {
-  constructor() {
+  constructor({ adapter, githubMode = false } = {}) {
     super();
+    this.adapter = adapter;
+    this.githubMode = githubMode;
     this.usedSlugs = new Set();
     this.generatedHeadingIds = new Set();
+  }
+
+  html(token) {
+    const html = super.html(token);
+    if (!this.githubMode) return html;
+    return stripStylesFromRawHtml(this.adapter, html);
   }
 
   code(token) {
@@ -316,30 +333,14 @@ class MarkdownRenderer extends Renderer {
 
 const hookedPurifiers = new WeakSet();
 let generatedHeadingIds = new Set();
-let stripRawHtmlStyles = false;
 
-function isKatexNode(node) {
-  let current = node;
-  while (current && current.nodeType === 1) {
-    const className = current.getAttribute?.('class') || '';
-    if (/(?:^|\s)katex(?:\s|$)/.test(className)) return true;
-    current = current.parentNode;
-  }
-  return false;
-}
-
-function getPurifier(adapter, headingIds, githubMode) {
+function getPurifier(adapter, headingIds) {
   const purifier = adapter.createPurifier();
   generatedHeadingIds = headingIds;
-  stripRawHtmlStyles = githubMode;
   if (!hookedPurifiers.has(purifier)) {
     // DOMPurify strips id/name values that match document properties (e.g. "title").
     // Keep ids we generated for headings so internal links still resolve.
     purifier.addHook('uponSanitizeAttribute', (node, data) => {
-      if (data.attrName === 'style' && stripRawHtmlStyles && !isKatexNode(node)) {
-        data.keepAttr = false;
-        return;
-      }
       if (data.attrName !== 'id' || !generatedHeadingIds.has(data.attrValue)) return;
       const tagName = (node.tagName || node.nodeName || '').toLowerCase();
       if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
@@ -393,9 +394,9 @@ export function renderMarkdown(markdown, { adapter, platform = 'docu', file = nu
     file,
     adapter,
   }));
-  const renderer = new MarkdownRenderer();
+  const renderer = new MarkdownRenderer({ adapter, githubMode: platform === 'github' });
   const rawHtml = marked.parser(tokens, { ...marked.defaults, renderer });
-  const purifier = getPurifier(adapter, renderer.generatedHeadingIds, platform === 'github');
+  const purifier = getPurifier(adapter, renderer.generatedHeadingIds);
   return {
     html: purifier.sanitize(/** @type {string} */ (rawHtml)),
     diagnostics: sortDiagnostics(diagnostics),
