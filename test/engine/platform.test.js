@@ -180,6 +180,19 @@ describe('github raw HTML style diagnostics', () => {
     expect(dom.querySelector('span')?.textContent).toBe('x');
   });
 
+  it('keeps block raw HTML structure aligned with docu except styles', () => {
+    const markdown = [
+      '<table style="color:red">',
+      '<tr style="font-weight:bold"><td>x</td></tr>',
+      '</table>',
+    ].join('\n');
+    const docu = render(markdown);
+    const github = render(markdown, { platform: 'github' });
+
+    expect(github.html).toBe(docu.html.replace(/\sstyle="[^"]*"/g, ''));
+    expect(toDom(github.html).querySelector('td')?.textContent).toBe('x');
+  });
+
   it('strips real style attributes from multiple inline tags', () => {
     const { html, diagnostics } = render(
       '<span style="color:red">x</span> <span style="color:blue">y</span>',
