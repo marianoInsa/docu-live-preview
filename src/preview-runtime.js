@@ -5,6 +5,19 @@ function makeError(message, code) {
 }
 
 /**
+ * Cache key for a sanitized preview block. Heading context only matters when
+ * the block itself contains that generated heading id.
+ * @param {string} rawHtml
+ * @param {string[]} [headingIds]
+ */
+export function blockCacheKey(rawHtml, headingIds = []) {
+    const context = Array.isArray(headingIds)
+        ? headingIds.filter((id) => rawHtml.includes(`id="${id}"`)).join('\u0001')
+        : '';
+    return `${rawHtml}\u0000${context}`;
+}
+
+/**
  * Runs one latest-wins task on a dedicated worker. A new task terminates a busy
  * worker so superseded synchronous work stops immediately.
  * @param {() => any} createWorker
@@ -45,7 +58,12 @@ export function createLatestWorkerTask(createWorker) {
 
     const attachWorker = () => {
         if (worker) return worker;
-        const created = createWorker();
+        let created;
+        try {
+            created = createWorker();
+        } catch (error) {
+            throw makeError(error && error.message ? error.message : 'Worker failed to start', 'WORKER_FAILED');
+        }
         worker = created;
         created.onmessage = (event) => {
             const data = event && event.data;
@@ -81,7 +99,12 @@ export function createLatestWorkerTask(createWorker) {
                 cancelActive();
                 terminateWorker();
             }
-            const target = attachWorker();
+            let target;
+            try {
+                target = attachWorker();
+            } catch (error) {
+                return Promise.reject(error);
+            }
             const id = ++sequence;
             return new Promise((resolve, reject) => {
                 active = { id, resolve, reject };
