@@ -22,6 +22,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "serve-dist": "http-server dist -p 5001 -c-1",
+    "bench:mermaid": "node scripts/benchmark-mermaid.mjs",
     "build-and-serve": "npm run build && npm run serve-dist"
   },
   "repository": {
