@@ -254,15 +254,14 @@ Each Mermaid fence is validated independently with `mermaid.parse`; the engine n
 
 Diagnostic locations start from the opening fence location. When the parser provides line/column offsets, they are floored before use: fractional lines and columns are truncated, not matched exactly. The relative line is the first available value from `error.hash.loc.first_line` (finite and at least `1`), a `line <number>` match in the error message, or `error.hash.line` (finite and at least `1`); otherwise it is `1`. Each value is floored. The column is `error.hash.loc.first_column` when finite and at least `1`, also floored, otherwise `1`. Fences nested in lists and blockquotes resolve to the mapped fence location.
 
-Node DOM setup and caveat:
+Node runtime and browser fallback:
 
 - Mermaid's parser sanitizes some diagram types with DOMPurify, which normally needs browser globals in Node.
-- If `globalThis.window`, `globalThis.document`, and `globalThis.DOMParser` are all already defined, the check does not touch those globals and uses the existing environment as-is.
-- Otherwise, the check reads the adapter's `window`. If it is missing or has no `document`, the callback runs without installing any globals.
-- When the adapter window is available and all three globals are not already defined, the check saves the current property descriptors for all three globals, overwrites all three with the adapter's `window`, `window.document`, and `window.DOMParser`, binds the cached DOMPurify default export to the adapter window, and runs parsing. This means a partial set of existing globals (one or two of the three) is overwritten too. In a `finally` block it restores each saved descriptor or deletes the global that did not previously exist.
-- Parser critical sections are serialized by a module-level promise queue, so overlapping checks in the same process do not observe or restore each other's temporary globals. The DOMPurify binding is refreshed for each window. A failed parser run does not block later runs.
+- `createNodeEngine()` runs Mermaid syntax checks in an isolated `node:worker_threads` pool. Each worker owns its JSDOM window, DOMParser, DOMPurify instance, and Mermaid instance; the main Node process never installs `window`, `document`, or `DOMParser`, and concurrent validations are not serialized by a process-wide lock.
+- Workers start lazily, up to `min(4, availableParallelism())`, and each worker handles one task at a time. Idle workers are unref'ed so validation does not keep a process alive after completion. `createNodeEngine()` returns `close()` to terminate workers and reject queued work; startup failures, unavailable worker threads, crashes, and parser runtime failures become failed `mermaid` checks with `MERMAID_RUNTIME_ERROR`. A crashed worker is replaced for subsequent tasks, and failed work does not block later work.
+- The browser engine path and the fallback parser used by custom DOM adapters keep the shared Mermaid lock. In that fallback path, when the adapter window is available and browser globals are not already defined, the parser temporarily installs the adapter's `window`, `document`, and `DOMParser`, binds DOMPurify to that window, and restores the saved descriptors in a `finally` block. Parser critical sections in that path are serialized by a module-level promise queue.
 - In the browser UI, preview Mermaid rendering and validation share the same queue through `withMermaidLock`. Preview configures its theme and renders diagrams while holding the lock; validation initializes and parses while holding the same lock, so one cannot replace the other's Mermaid configuration mid-operation.
-- While async parsing is in progress, the temporary globals are visible to other code in the same Node process. The check restores them afterward and tests verify that they are removed, but concurrent code that inspects browser globals can observe them during parsing.
+- Browser preview behavior and Mermaid rendering/theme behavior are unchanged by the Node worker pool.
 
 ### GitHub platform rules
 
@@ -416,7 +415,7 @@ Failed result (aggregate `error`): an invalid lint config fails `markdownlint` w
 
 - Locations are best-effort token mappings. CRLF and lone CR input, nested lists and blockquotes, alerts, and tables are handled, but when a token cannot be matched to source text, its location falls back to the enclosing block or line 1, column 1. Only markdownlint diagnostics include end columns.
 - Mermaid locations are derived from the opening fence plus parser offsets when available. Relative line uses `error.hash.loc.first_line`, then a `line <number>` match in the error message, then `error.hash.line`, then `1`; column uses `error.hash.loc.first_column` or `1`. Parser versions can report missing or coarse offsets, so these fallbacks apply.
-- The Node Mermaid check temporarily touches global browser globals while parsing; see [Mermaid rules](#mermaid-rules).
+- The Node Mermaid check runs in isolated workers whose DOM stays inside each worker; the main process globals are untouched. Each active worker loads its own JSDOM and Mermaid instance, so memory grows with active workers and engines; call `close()` in long-running hosts that discard engines. See [Mermaid rules](#mermaid-rules) and [Mermaid Worker Validation Design](design/mermaid-worker-validation.md).
 - The engine validates Mermaid syntax only. A diagram can parse and still render differently or fail in a browser due to layout or renderer issues.
 - The GitHub profile covers only highlight and raw HTML style diagnostics plus style stripping. Other platform differences are explicitly non-guaranteed.
 - Lint per-call config replaces the engine-level `lintConfig` instead of merging with it, and merging over canonical defaults is shallow.
