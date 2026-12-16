@@ -1,4 +1,5 @@
 import { Marked, Renderer } from 'marked';
+import GithubSlugger from 'github-slugger';
 import { get as getEmoji } from 'node-emoji';
 import { formatMathError, renderMath } from './math.js';
 import { sortDiagnostics } from './diagnostics.js';
@@ -96,6 +97,7 @@ function reportInvalidMath(context, token, error) {
     ruleId: 'katex/invalid-math',
     severity: 'error',
     source: 'katex',
+    certainty: 'exact',
     message: formatMathError(error),
     location,
   });
@@ -408,6 +410,7 @@ class MarkdownRenderer extends Renderer {
   constructor({ githubMode = false } = {}) {
     super();
     this.githubMode = githubMode;
+    this.githubSlugger = githubMode ? new GithubSlugger() : null;
     this.usedSlugs = new Set();
     this.generatedHeadingIds = new Set();
   }
@@ -428,7 +431,9 @@ class MarkdownRenderer extends Renderer {
 
   heading(token) {
     const plainText = plainTextFromTokens(token.tokens);
-    const id = uniqueSlug(slugifyHeading(plainText), this.usedSlugs);
+    const id = this.githubSlugger
+      ? (this.githubSlugger.slug(plainText) || 'section')
+      : uniqueSlug(slugifyHeading(plainText), this.usedSlugs);
     this.generatedHeadingIds.add(id);
     return `<h${token.depth} id="${escapeHtml(id)}">${this.parser.parseInline(token.tokens)}</h${token.depth}>\n`;
   }

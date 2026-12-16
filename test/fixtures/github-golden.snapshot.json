@@ -1,0 +1,38 @@
+[
+  {
+    "name": "highlight-literal",
+    "status": "findings",
+    "diagnostics": [
+      "github-remote/highlight-literal"
+    ]
+  },
+  {
+    "name": "raw-html-style-stripped",
+    "status": "findings",
+    "diagnostics": [
+      "github-remote/attribute-stripped"
+    ]
+  },
+  {
+    "name": "heading-anchors",
+    "status": "passed",
+    "diagnostics": []
+  },
+  {
+    "name": "alert",
+    "status": "passed",
+    "diagnostics": []
+  },
+  {
+    "name": "math",
+    "status": "findings",
+    "diagnostics": [
+      "github-remote/math-literal"
+    ]
+  },
+  {
+    "name": "mermaid",
+    "status": "passed",
+    "diagnostics": []
+  }
+]

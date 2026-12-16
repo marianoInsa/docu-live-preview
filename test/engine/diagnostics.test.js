@@ -172,6 +172,31 @@ describe('diagnostics helpers', () => {
     ]);
   });
 
+  it('adds versioned coverage metadata without changing existing fields', () => {
+    const result = combineChecks(/** @type {any} */ ([
+      { id: 'markdownlint', status: 'passed', diagnostics: [] },
+      { id: 'math', status: 'failed', diagnostics: [], error: { code: 'RENDER_ERROR', message: 'x' } },
+      { id: 'mermaid', status: 'skipped', diagnostics: [], reason: 'test' },
+      { id: 'platform', status: 'findings', diagnostics: [diagnostic({ certainty: 'heuristic' })] },
+    ]), { uncheckedFeatures: ['emoji-set'] });
+
+    expect(result.schemaVersion).toBe(1);
+    expect(result.status).toBe('error');
+    expect(result.coverage).toEqual({
+      performedChecks: ['markdownlint', 'platform'],
+      skippedChecks: ['mermaid'],
+      failedChecks: ['math'],
+      uncheckedFeatures: ['emoji-set'],
+    });
+    expect(result.diagnostics[0].certainty).toBe('heuristic');
+    expect(result.checks.map((check) => check.id)).toEqual([
+      'markdownlint',
+      'math',
+      'mermaid',
+      'platform',
+    ]);
+  });
+
   it('ignores malformed diagnostics when building Monaco markers', () => {
     expect(toMonacoMarkers(null, monaco)).toEqual([]);
     expect(toMonacoMarkers(undefined, monaco)).toEqual([]);

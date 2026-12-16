@@ -69,6 +69,7 @@ export function normalizeMarkdownlintResult(results, file = null) {
       ruleId: typeof ruleNames[0] === 'string' && ruleNames[0] ? ruleNames[0] : 'markdownlint',
       severity: normalizeSeverity(result.severity),
       source: 'markdownlint',
+      certainty: 'exact',
       message: formatLintMessage(result),
       location,
     });

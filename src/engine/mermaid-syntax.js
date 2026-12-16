@@ -72,6 +72,7 @@ export async function parseFences(mermaid, fences, file) {
         ruleId: 'mermaid/syntax-error',
         severity: 'error',
         source: 'mermaid',
+        certainty: 'exact',
         message,
         location: {
           file: location.file ?? file ?? null,

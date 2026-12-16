@@ -43,11 +43,32 @@ describe('platform profiles', () => {
     expect(github.notGuaranteed).toEqual(expect.arrayContaining([
       'sanitization-parity',
       'emoji-set',
-      'heading-slug-parity',
       'math-context-rendering',
       'alert-context-rendering',
       'mermaid-context-rendering',
     ]));
+    expect(github.notGuaranteed).not.toContain('heading-slug-parity');
+    expect(github.ruleCertainty).toMatchObject({
+      'platform/github/highlight-unsupported': 'exact',
+      'platform/github/raw-html-style-stripped': 'exact',
+    });
+    expect(github.renderCertainty).toEqual({ 'heading-anchors': 'exact' });
+  });
+
+  it('uses GitHub-compatible heading anchors in github mode', () => {
+    const github = render('# Hello, World!\n\n## C++ & C#\n\n## Hello, World!', { platform: 'github' });
+    const html = toDom(github.html);
+    const ids = [...html.querySelectorAll('h1, h2')].map((node) => node.id);
+    expect(ids[0]).toBe('hello-world');
+    expect(ids[1]).toBe('c--c');
+    expect(ids[2]).toBe('hello-world-1');
+    expect(ids.every((id) => id.length > 0)).toBe(true);
+  });
+
+  it('keeps docu heading anchors unchanged', () => {
+    const docu = render('# Hello, World!\n\n## Hello, World!');
+    expect(docu.html).toContain('id="hello-world"');
+    expect(docu.html).toContain('id="hello-world-1"');
   });
 });
 
@@ -60,6 +81,7 @@ describe('github highlight diagnostics', () => {
       ruleId: 'platform/github/highlight-unsupported',
       severity: 'warning',
       source: 'platform',
+      certainty: 'exact',
       message: expect.stringContaining('GitHub'),
       location: { file: null, line: 1, column: 1 },
     }]);
@@ -125,6 +147,7 @@ describe('github raw HTML style diagnostics', () => {
       ruleId: 'platform/github/raw-html-style-stripped',
       severity: 'warning',
       source: 'platform',
+      certainty: 'exact',
       message: expect.stringContaining('style'),
       location: { file: null, line: 3, column: 1 },
     }]);
@@ -174,6 +197,7 @@ describe('github raw HTML style diagnostics', () => {
       ruleId: 'platform/github/raw-html-style-stripped',
       severity: 'warning',
       source: 'platform',
+      certainty: 'exact',
       message: expect.stringContaining('style'),
       location: { file: null, line: 3, column: 1 },
     }]);
