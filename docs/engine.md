@@ -131,7 +131,7 @@ Supported conversions include headings, paragraphs, lists and task lists, blockq
 {
   ruleId: string,
   severity: 'error' | 'warning' | 'info',
-  source: 'markdownlint' | 'katex' | 'mermaid' | 'platform',
+  source: 'markdownlint' | 'katex' | 'mermaid' | 'platform' | 'github-remote',
   message: string,
   location: {
     file: string | null,
@@ -140,6 +140,7 @@ Supported conversions include headings, paragraphs, lists and task lists, blockq
     endLine?: number,
     endColumn?: number,
   },
+  certainty?: 'exact' | 'heuristic',
 }
 ```
 
@@ -177,9 +178,16 @@ String comparisons are lexicographic.
 
 ```ts
 {
+  schemaVersion: number,
   status: 'complete' | 'incomplete' | 'error',
   diagnostics: Diagnostic[],
   checks: CheckResult[],
+  coverage: {
+    performedChecks: string[],
+    skippedChecks: string[],
+    failedChecks: string[],
+    uncheckedFeatures: string[],
+  },
 }
 ```
 
@@ -199,6 +207,8 @@ A result is clean only when:
 
 - `status === 'complete'`, and
 - `diagnostics.length === 0`.
+
+Local validation results also include `schemaVersion: 1` and a `coverage` summary (`performedChecks`, `skippedChecks`, `failedChecks`, `uncheckedFeatures`). These fields are additive; existing consumers can ignore them. `Diagnostic.certainty` is `'exact'` or `'heuristic'` where applicable. Clean local results do not include optional remote GitHub verification.
 
 Any diagnostic, including a `warning` from the `github` platform profile, makes the result not clean. The engine has no separate `clean` status.
 
@@ -295,7 +305,8 @@ The `github` profile records:
 - `unsupported`: `highlight`.
 - `transforms`: `raw-html-style-stripped`.
 - `renderDifferences`: `math`.
-- `notGuaranteed`: `sanitization-parity`, `emoji-set`, `heading-slug-parity`, `math-context-rendering`, `alert-context-rendering`, `mermaid-context-rendering`.
+- `notGuaranteed`: `sanitization-parity`, `emoji-set`, `math-context-rendering`, `alert-context-rendering`, `mermaid-context-rendering`.
+- `ruleCertainty`: `platform/github/highlight-unsupported`, `platform/github/raw-html-style-stripped`, and `platform/github/heading-anchor` are `exact`.
 
 The `docu` profile supports `commonmark`, `gfm`, `tables`, `task-lists`, `alerts`, `mermaid-fences`, `math`, `highlight`, `raw-html-styles`, and `emoji`, and has empty `unsupported`, `transforms`, `renderDifferences`, and `notGuaranteed` lists.
 
@@ -303,8 +314,9 @@ GitHub mode behavior:
 
 - Highlight still renders as `<mark>` in the preview HTML, while the diagnostic warns that GitHub renders the markers literally.
 - Raw HTML `style` attributes are removed from rendered HTML. KaTeX-generated styles remain.
-- Math rendering, alert rendering, Mermaid context rendering, heading slug generation, emoji names, and sanitizer behavior are approximations, not GitHub guarantees. Heading ids use the engine's own slugify logic (lowercase, strip punctuation, spaces to hyphens, duplicate `-1`/`-2` suffixes) and are not guaranteed to match GitHub.
+- Math rendering, alert rendering, Mermaid context rendering, emoji names, and sanitizer behavior are approximations, not GitHub guarantees. GitHub mode uses `github-slugger` for heading ids (punctuation, emoji, duplicate suffixes); heading anchors are an exact local rule, subject to GitHub context differences.
 - The GitHub profile is a compatibility diagnostic and preview approximation, not a reproduction of GitHub's renderer or sanitizer.
+- `verifyGitHubRemote(markdown, options)` is an explicit opt-in adapter around `POST https://api.github.com/markdown`. It is never called by `render` or `validate`. Document text leaves the machine, so callers must obtain consent for private content. Token, network, auth, rate-limit, timeout, and HTTP failures return `status: 'failed'`; empty input returns `status: 'skipped'`. Results include findings for literal `==highlight==` or math markers and stripped raw HTML tags or attributes, and never log the token. See [GitHub Compatibility Guarantees](design/github-compatibility-guarantees.md).
 
 ## Lint configuration
 
@@ -383,8 +395,8 @@ It does not check or guarantee:
 - Remote links, images, embeds, or any network resource.
 - GitHub or other platform rendering parity, sanitization parity, CSS, layout, or pixel output.
 - Full Mermaid layout, theme, or browser rendering; Mermaid is syntax-only.
-- Heading slug parity, emoji set parity, or context-specific rendering for math, alerts, or Mermaid.
-- That raw HTML or sanitization behavior matches a target platform.
+- Emoji set parity or context-specific rendering for math, alerts, or Mermaid (heading anchors use github-slugger in GitHub mode).
+- That raw HTML or sanitization behavior matches a target platform. Optional remote verification against the GitHub Markdown API can confirm critical documents when enabled explicitly; see [GitHub Compatibility Guarantees](design/github-compatibility-guarantees.md).
 
 The renderer does sanitize HTML with DOMPurify before returning it, but that sanitization is not tested against any platform's sanitizer.
 
@@ -417,7 +429,7 @@ Failed result (aggregate `error`): an invalid lint config fails `markdownlint` w
 - Mermaid locations are derived from the opening fence plus parser offsets when available. Relative line uses `error.hash.loc.first_line`, then a `line <number>` match in the error message, then `error.hash.line`, then `1`; column uses `error.hash.loc.first_column` or `1`. Parser versions can report missing or coarse offsets, so these fallbacks apply.
 - The Node Mermaid check runs in isolated workers whose DOM stays inside each worker; the main process globals are untouched. Each active worker loads its own JSDOM and Mermaid instance, so memory grows with active workers and engines; call `close()` in long-running hosts that discard engines. See [Mermaid rules](#mermaid-rules) and [Mermaid Worker Validation Design](design/mermaid-worker-validation.md).
 - The engine validates Mermaid syntax only. A diagram can parse and still render differently or fail in a browser due to layout or renderer issues.
-- The GitHub profile covers only highlight and raw HTML style diagnostics plus style stripping. Other platform differences are explicitly non-guaranteed.
+- The GitHub profile covers highlight, raw HTML style diagnostics and style stripping, and GitHub-compatible heading anchors. Other platform differences are explicitly non-guaranteed and listed in coverage.uncheckedFeatures.
 - Lint per-call config replaces the engine-level `lintConfig` instead of merging with it, and merging over canonical defaults is shallow.
 - There is no filesystem lint config loader yet.
 - `lint` is synchronous and can block on very large inputs; the UI skips lint above `100000` characters with an `incomplete` status.
