@@ -260,10 +260,16 @@ const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title']);
 function findTagEnd(html, start) {
   let quote = '';
   let afterEquals = false;
+  let inUnquotedValue = false;
   for (let index = start; index < html.length; index += 1) {
     const char = html[index];
     if (quote) {
       if (char === quote) quote = '';
+      continue;
+    }
+    if (inUnquotedValue) {
+      if (char === '>') return index;
+      if (/\s/.test(char)) inUnquotedValue = false;
       continue;
     }
     if (char === '>') return index;
@@ -272,8 +278,13 @@ function findTagEnd(html, start) {
       continue;
     }
     if (afterEquals) {
-      if (char === '"' || char === "'") quote = char;
-      else if (!/\s/.test(char)) afterEquals = false;
+      if (char === '"' || char === "'") {
+        quote = char;
+        afterEquals = false;
+      } else if (!/\s/.test(char)) {
+        inUnquotedValue = true;
+        afterEquals = false;
+      }
     }
   }
   return -1;

@@ -211,6 +211,18 @@ describe('github raw HTML style diagnostics', () => {
     expect(dom.textContent).toContain('y');
   });
 
+  it('strips styles when malformed unquoted values contain equals and quotes', () => {
+    const { html, diagnostics } = render(
+      '<p x=a="b style=color:red>x</p>',
+      { platform: 'github' },
+    );
+
+    expect(diagnostics.length).toBeGreaterThan(0);
+    const p = toDom(html).querySelector('p');
+    expect(p?.hasAttribute('style')).toBe(false);
+    expect(p?.textContent).toBe('x');
+  });
+
   it('strips styles from tags with apostrophes in unquoted attributes', () => {
     const { html, diagnostics } = render(
       '<p title=it\'s style="color:red">x</p>',
