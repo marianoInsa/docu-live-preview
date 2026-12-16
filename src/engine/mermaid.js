@@ -1,12 +1,9 @@
 import { sortDiagnostics } from './diagnostics.js';
+import {
+  MERMAID_CONFIG, parseFences, runtimeFailure,
+} from './mermaid-syntax.js';
 import { mapTokenLocations } from './positions.js';
 import { lexMarkdown } from './render.js';
-
-const MERMAID_CONFIG = {
-  startOnLoad: false,
-  securityLevel: 'strict',
-  suppressErrorRendering: true,
-};
 
 let mermaidLoader;
 
@@ -20,35 +17,6 @@ function loadMermaid() {
       });
   }
   return mermaidLoader;
-}
-
-function errorMessage(error) {
-  return error && typeof error.message === 'string' ? error.message : String(error);
-}
-
-/**
- * @param {any} error
- * @returns {import('./diagnostics.js').CheckResult}
- */
-function runtimeFailure(error) {
-  const message = errorMessage(error).trim();
-  return {
-    id: 'mermaid',
-    status: 'failed',
-    diagnostics: [],
-    error: {
-      code: 'MERMAID_RUNTIME_ERROR',
-      message: message || 'Mermaid validation failed',
-    },
-  };
-}
-
-function isSyntaxError(error) {
-  if (!error || typeof error !== 'object') return false;
-  if (error.hash && typeof error.hash === 'object') return true;
-  if (error.name === 'UnknownDiagramError') return true;
-  const constructorName = error.constructor?.name;
-  return constructorName === 'UnknownDiagramError' || constructorName === 'MermaidParseError';
 }
 
 const PARSER_GLOBALS = ['window', 'document', 'DOMParser'];
@@ -74,7 +42,8 @@ let mermaidQueue = Promise.resolve();
 
 /**
  * Serializes Mermaid critical sections. In Node this protects temporary DOM
- * globals; in the browser the preview and validation share it so one cannot
+ * globals used by the fallback parser; node.js uses an isolated worker pool
+ * instead. In the browser the preview and validation share it so one cannot
  * replace the other's Mermaid configuration while it is rendering or parsing.
  * @param {() => Promise<any>} task
  */
@@ -85,9 +54,9 @@ export function withMermaidLock(task) {
 }
 
 /**
- * Mermaid's parser sanitizes some diagram types with DOMPurify, which needs
- * browser globals. In Node, temporarily install the adapter DOM and restore
- * the previous globals afterwards.
+ * Fallback in-process parser DOM setup for adapters that do not provide a
+ * worker-backed parser. In Node, temporarily install the adapter DOM and
+ * restore the previous globals afterwards.
  * @param {any} dom
  * @param {() => Promise<any>} callback
  */
@@ -123,24 +92,6 @@ async function withParserDom(dom, callback) {
   });
 }
 
-function relativeLine(error) {
-  const loc = error?.hash?.loc;
-  if (loc && Number.isFinite(loc.first_line) && loc.first_line >= 1) {
-    return Math.floor(loc.first_line);
-  }
-  const match = /line\s+(\d+)/i.exec(errorMessage(error));
-  if (match && Number(match[1]) >= 1) return Number(match[1]);
-  if (Number.isFinite(error?.hash?.line) && error.hash.line >= 1) {
-    return Math.floor(error.hash.line);
-  }
-  return 1;
-}
-
-function parserColumn(error) {
-  const column = error?.hash?.loc?.first_column;
-  return Number.isFinite(column) && column >= 1 ? Math.floor(column) : 1;
-}
-
 function isMermaidFence(token) {
   if (token.type !== 'code') return false;
   const firstLangWord = String(token.lang || '').trim().split(/\s+/)[0].toLowerCase();
@@ -164,10 +115,14 @@ function visitTokens(tokens, visit) {
 
 /**
  * @param {string} markdown
- * @param {{ file?: string | null, dom?: any }} [options]
+ * @param {{
+ *   file?: string | null,
+ *   dom?: any,
+ *   parseFences?: (fences: Array<{ text: string, location: any }>, file: string | null) => Promise<any[]>,
+ * }} [options]
  * @returns {Promise<import('./diagnostics.js').CheckResult>}
  */
-export async function checkMermaid(markdown, { file = null, dom } = {}) {
+export async function checkMermaid(markdown, { file = null, dom, parseFences: parse } = {}) {
   let fences;
   try {
     const { tokens } = lexMarkdown(markdown, { file, mapLocations: false });
@@ -190,34 +145,22 @@ export async function checkMermaid(markdown, { file = null, dom } = {}) {
     return { id: 'mermaid', status: 'passed', diagnostics: [] };
   }
 
+  const parserFences = fences.map(({ token, location }) => ({
+    text: token.text,
+    location,
+  }));
+
   let diagnostics;
   try {
-    diagnostics = await withParserDom(dom, async () => {
-      const mermaid = await loadMermaid();
-      mermaid.initialize(MERMAID_CONFIG);
-      const found = [];
-      for (const { token, location } of fences) {
-        try {
-          await mermaid.parse(token.text);
-        } catch (error) {
-          if (!isSyntaxError(error)) throw error;
-          const message = errorMessage(error).replace(/\s+/g, ' ').trim()
-            || 'Invalid Mermaid syntax';
-          found.push({
-            ruleId: 'mermaid/syntax-error',
-            severity: 'error',
-            source: 'mermaid',
-            message,
-            location: {
-              file: location.file ?? file ?? null,
-              line: location.line + relativeLine(error),
-              column: location.column + parserColumn(error) - 1,
-            },
-          });
-        }
-      }
-      return found;
-    });
+    if (typeof parse === 'function') {
+      diagnostics = await parse(parserFences, file);
+    } else {
+      diagnostics = await withParserDom(dom, async () => {
+        const mermaid = await loadMermaid();
+        mermaid.initialize(MERMAID_CONFIG);
+        return parseFences(mermaid, parserFences, file);
+      });
+    }
   } catch (error) {
     return runtimeFailure(error);
   }
