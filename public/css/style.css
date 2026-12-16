@@ -502,6 +502,21 @@ footer,
   background-color: transparent;
 }
 
+#output.long-preview > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+
+#output.long-preview.exporting > * {
+  content-visibility: visible;
+}
+
+@media print {
+  #output.long-preview > * {
+    content-visibility: visible;
+  }
+}
+
 .split-divider {
   flex: 0 0 5px;
   width: 5px;
@@ -1064,3 +1079,4 @@ footer,
     padding: 12px;
   }
 }
+
