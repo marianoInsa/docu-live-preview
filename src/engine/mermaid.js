@@ -70,16 +70,17 @@ async function ensureDomPurify(win) {
   }
 }
 
-let parserQueue = Promise.resolve();
+let mermaidQueue = Promise.resolve();
 
 /**
- * Serializes Mermaid parser critical sections so overlapping validate calls
- * cannot observe or restore each other's temporary globals.
+ * Serializes Mermaid critical sections. In Node this protects temporary DOM
+ * globals; in the browser the preview and validation share it so one cannot
+ * replace the other's Mermaid configuration while it is rendering or parsing.
  * @param {() => Promise<any>} task
  */
-function withParserLock(task) {
-  const result = parserQueue.then(task, task);
-  parserQueue = result.then(() => undefined, () => undefined);
+export function withMermaidLock(task) {
+  const result = mermaidQueue.then(task, task);
+  mermaidQueue = result.then(() => undefined, () => undefined);
   return result;
 }
 
@@ -91,7 +92,7 @@ function withParserLock(task) {
  * @param {() => Promise<any>} callback
  */
 async function withParserDom(dom, callback) {
-  return withParserLock(async () => {
+  return withMermaidLock(async () => {
     if (
       typeof globalThis.window !== 'undefined'
       && typeof globalThis.document !== 'undefined'

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMarkdownEngine } from '../../src/engine/index.js';
 import { createNodeEngine } from '../../src/engine/node.js';
-import { checkMermaid } from '../../src/engine/mermaid.js';
+import { checkMermaid, withMermaidLock } from '../../src/engine/mermaid.js';
 
 const VALID = '```mermaid\ngraph TD\nA-->B\n```\n';
 const BROKEN_LINE_1 = '```mermaid\ngraph TD\nA-->\n```\n';
@@ -484,4 +484,32 @@ describe('mermaid concurrency isolation', () => {
     expect(typeof globalThis.document).toBe('undefined');
     expect(typeof globalThis.DOMParser).toBe('undefined');
   }, 30000);
+
+  it('serializes shared lock tasks and recovers after a failure', async () => {
+    const events = [];
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+    const first = withMermaidLock(async () => {
+      events.push('first:start');
+      await firstGate;
+      events.push('first:end');
+      throw new Error('boom');
+    });
+    const second = withMermaidLock(async () => {
+      events.push('second:start');
+      events.push('second:end');
+      return 'ok';
+    });
+    const firstResult = expect(first).rejects.toThrow('boom');
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual(['first:start']);
+
+    releaseFirst();
+    await firstResult;
+    await expect(second).resolves.toBe('ok');
+    expect(events).toEqual(['first:start', 'first:end', 'second:start', 'second:end']);
+  });
 });

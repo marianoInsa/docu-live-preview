@@ -150,6 +150,54 @@ test('broken Mermaid fence shows a Mermaid diagnostic asynchronously', async ({ 
   expect(state.dialogs).toEqual([]);
 });
 
+test('two Mermaid diagrams keep the dark theme while validation runs', async ({ page }) => {
+  test.setTimeout(120000);
+  const state = wirePage(page);
+  await gotoApp(page);
+  await page.locator('#theme-checkbox').check();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+  const chain = (prefix, count) => {
+    const lines = ['graph TD'];
+    for (let i = 0; i < count; i += 1) {
+      lines.push(`${prefix}${i}[Node ${prefix} ${i}] --> ${prefix}${i + 1}[Node ${prefix} ${i + 1}]`);
+    }
+    return lines.join('\n');
+  };
+  const md = [
+    '# Mermaid Theme',
+    '',
+    '```mermaid',
+    chain('A', 70),
+    '```',
+    '',
+    'Text between diagrams.',
+    '',
+    '```mermaid',
+    chain('B', 10),
+    '```',
+    '',
+  ].join('\n');
+
+  await setEditorViaClipboard(page, md);
+
+  const svgs = page.locator('#output pre.mermaid svg');
+  await expect(svgs).toHaveCount(2, { timeout: 30000 });
+  await page.waitForTimeout(500);
+
+  const fills = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#output pre.mermaid svg')).map((svg) => {
+      const node = svg.querySelector('.node rect, .node polygon, .node path');
+      return node ? getComputedStyle(node).fill : '';
+    })
+  );
+  expect(fills).toEqual(['rgb(31, 32, 32)', 'rgb(31, 32, 32)']);
+  await expect(page.locator('#output pre.mermaid.mermaid-error')).toHaveCount(0);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
 test('documents over 100k characters show visible incomplete validation status', async ({ page }) => {
   test.setTimeout(120000);
   const state = wirePage(page);

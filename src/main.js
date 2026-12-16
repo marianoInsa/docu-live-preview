@@ -5,6 +5,7 @@ import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
 import { createMarkdownEngine } from './engine/index.js';
+import { withMermaidLock } from './engine/mermaid.js';
 import {
     getDocumentTitle,
     sanitizeFilename,
@@ -366,36 +367,41 @@ const init = () => {
         }
 
         const version = ++mermaidRenderVersion;
-        configureMermaid(theme);
-
-        const elements = /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')));
-        for (const [index, element] of elements.entries()) {
+        return withMermaidLock(async () => {
             if (version !== mermaidRenderVersion) {
                 return;
             }
+            configureMermaid(theme);
 
-            const source = element.dataset.mermaidSource || element.textContent;
-            element.dataset.mermaidSource = source;
-            element.classList.remove('mermaid-error');
-
-            const renderId = `mermaid-${Date.now()}-${version}-${index}`;
-            try {
-                const { svg, bindFunctions } = await mermaid.render(renderId, source, element);
+            const elements = /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')));
+            for (const [index, element] of elements.entries()) {
                 if (version !== mermaidRenderVersion) {
                     return;
                 }
-                element.innerHTML = svg;
-                if (typeof bindFunctions === 'function') {
-                    bindFunctions(element);
+
+                const source = element.dataset.mermaidSource || element.textContent;
+                element.dataset.mermaidSource = source;
+                element.classList.remove('mermaid-error');
+
+                const renderId = `mermaid-${Date.now()}-${version}-${index}`;
+                try {
+                    const { svg, bindFunctions } = await mermaid.render(renderId, source, element);
+                    if (version !== mermaidRenderVersion) {
+                        return;
+                    }
+                    element.innerHTML = svg;
+                    if (typeof bindFunctions === 'function') {
+                        bindFunctions(element);
+                    }
+                } catch (error) {
+                    if (version === mermaidRenderVersion) {
+                        showMermaidError(element, error);
+                    }
+                } finally {
+                    cleanupMermaidStray(renderId);
                 }
-            } catch (error) {
-                if (version === mermaidRenderVersion) {
-                    showMermaidError(element, error);
-                }
-            } finally {
-                cleanupMermaidStray(renderId);
             }
-        }
+        });
     };
 
     const scheduleMermaidRender = () => {
