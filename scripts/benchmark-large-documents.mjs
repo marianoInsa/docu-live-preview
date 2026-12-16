@@ -1,3 +1,4 @@
+/* global window, document, MutationObserver */
 import { spawn, spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,7 @@ async function waitForServer(url, timeoutMs = 15000) {
 
 async function installSampler(page) {
     await page.addInitScript(() => {
+        const win = /** @type {any} */ (window);
         const state = {
             longTasks: [],
             lagMaxMs: 0,
@@ -75,7 +77,7 @@ async function installSampler(page) {
             }
         });
         observer.observe({ entryTypes: ['longtask'] });
-        window.__bench = {
+        win.__bench = {
             start() {
                 state.longTasks = [];
                 state.lagMaxMs = 0;
@@ -99,7 +101,7 @@ async function installSampler(page) {
                 };
             },
             status() {
-                const el = document.querySelector('#validation-status');
+                const el = /** @type {any} */ (document.querySelector('#validation-status'));
                 return el && !el.hidden ? el.textContent : '';
             },
             sentinelPresent(sentinel) {
@@ -130,13 +132,14 @@ async function measureRun(browser, baseUrl, size) {
     await page.keyboard.press('Control+A');
 
     await page.evaluate(({ targetSentinel, targetStatus }) => {
+        const win = /** @type {any} */ (window);
         const watch = {
             start: performance.now(),
             renderAt: null,
             statusAt: null,
         };
         const output = document.querySelector('#output');
-        const status = document.querySelector('#validation-status');
+        const status = /** @type {any} */ (document.querySelector('#validation-status'));
         const check = () => {
             const now = performance.now();
             if (watch.renderAt === null && output?.textContent.includes(targetSentinel)) {
@@ -147,29 +150,35 @@ async function measureRun(browser, baseUrl, size) {
             }
         };
         const observer = new MutationObserver(check);
-        observer.observe(output, { childList: true, subtree: true, characterData: true, attributes: true });
+        observer.observe(/** @type {Node} */ (output), { childList: true, subtree: true, characterData: true, attributes: true });
         observer.observe(status, { childList: true, subtree: true, characterData: true, attributes: true });
-        window.__benchWatch = watch;
-        window.__bench.start();
+        win.__benchWatch = watch;
+        win.__bench.start();
         check();
     }, { targetSentinel: sentinel, targetStatus: expectedValidationStatus });
     await page.keyboard.press('Control+V');
     await page.waitForFunction(
-        () => window.__benchWatch?.statusAt !== null,
+        () => {
+            const watch = /** @type {any} */ (window).__benchWatch;
+            return watch?.renderAt !== null && watch?.statusAt !== null;
+        },
         null,
         { timeout: 120000 }
     );
-    const initialTiming = await page.evaluate(() => ({ ...window.__benchWatch }));
+    const initialTiming = /** @type {any} */ (await page.evaluate(() => ({ .../** @type {any} */ (window).__benchWatch })));
     const renderElapsed = initialTiming.renderAt - initialTiming.start;
-    const validationElapsed = initialTiming.statusAt - initialTiming.renderAt;
+    const validationElapsed = initialTiming.statusAt - initialTiming.start;
+    const totalElapsed = Math.max(initialTiming.renderAt, initialTiming.statusAt) - initialTiming.start;
     await page.waitForTimeout(150);
-    const initialSampling = await page.evaluate(() => {
-        window.__bench.stop();
-        return window.__bench.read();
-    });
+    const initialSampling = /** @type {any} */ (await page.evaluate(() => {
+        const win = /** @type {any} */ (window);
+        win.__bench.stop();
+        return win.__bench.read();
+    }));
 
     const typed = 'abcdef';
     await page.evaluate((value) => {
+        const win = /** @type {any} */ (window);
         const watch = { start: performance.now(), typedAt: null };
         const output = document.querySelector('#output');
         const observer = new MutationObserver(() => {
@@ -177,24 +186,25 @@ async function measureRun(browser, baseUrl, size) {
                 watch.typedAt = performance.now();
             }
         });
-        observer.observe(output, { childList: true, subtree: true, characterData: true });
-        window.__benchTypingWatch = watch;
-        window.__bench.start();
+        observer.observe(/** @type {Node} */ (output), { childList: true, subtree: true, characterData: true });
+        win.__benchTypingWatch = watch;
+        win.__bench.start();
     }, typed);
     await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
     await page.keyboard.press('Control+End');
     await page.keyboard.type(typed, { delay: 80 });
     await page.waitForFunction(
-        () => window.__benchTypingWatch?.typedAt !== null,
+        () => /** @type {any} */ (window).__benchTypingWatch?.typedAt !== null,
         null,
         { timeout: 60000 }
     );
     await page.waitForTimeout(500);
-    const typing = await page.evaluate(() => {
-        window.__bench.stop();
-        const watch = window.__benchTypingWatch;
-        return { wallMs: watch.typedAt - watch.start, ...window.__bench.read() };
-    });
+    const typing = /** @type {any} */ (await page.evaluate(() => {
+        const win = /** @type {any} */ (window);
+        win.__bench.stop();
+        const watch = win.__benchTypingWatch;
+        return { wallMs: watch.typedAt - watch.start, ...win.__bench.read() };
+    }));
 
     await context.close();
     if (pageErrors.length > 0) {
@@ -205,7 +215,7 @@ async function measureRun(browser, baseUrl, size) {
         markdownChars: markdown.length,
         renderMs: Math.round(Math.max(0, renderElapsed)),
         validationMs: Math.round(Math.max(0, validationElapsed)),
-        totalMs: Math.round(Math.max(0, validationElapsed + renderElapsed)),
+        totalMs: Math.round(Math.max(0, totalElapsed)),
         initial: {
             maxEventLoopLagMs: Math.round(initialSampling.maxEventLoopLagMs),
             maxLongTaskMs: Math.round(initialSampling.maxLongTaskMs),
@@ -247,7 +257,7 @@ function summarize(results) {
 }
 
 if (build) {
-    runCommand(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build']);
+    runCommand(process.execPath, [resolve(root, 'node_modules/vite/bin/vite.js'), 'build']);
 }
 
 const server = spawn(process.execPath, [
