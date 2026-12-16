@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { renderMarkdown, slugifyHeading } from '../src/markdown.js';
+import { createMarkdownEngine } from '../src/engine/index.js';
+import { slugifyHeading } from '../src/engine/render.js';
+
+const engine = createMarkdownEngine();
+const renderMarkdown = (markdown, options = {}) => engine.render(markdown, options).html;
 
 function toDom(html) {
   const container = document.createElement('div');
@@ -168,6 +172,21 @@ describe('KaTeX math', () => {
     const malformed = renderMarkdown('Inline $\\frac{$ math');
     expect(typeof malformed).toBe('string');
     expect(malformed).toContain('math');
+  });
+
+  it('returns render diagnostics for malformed math through the engine', () => {
+    const malformed = engine.render('Inline $\\frac{$ math', { file: 'note.md' });
+    expect(malformed.html).toContain('math');
+    expect(malformed.diagnostics).toHaveLength(1);
+    expect(malformed.diagnostics[0]).toMatchObject({
+      ruleId: 'katex/invalid-math',
+      severity: 'error',
+      source: 'katex',
+      location: { file: 'note.md', line: 1, column: 8 },
+    });
+
+    const valid = engine.render('$x^2$');
+    expect(valid.diagnostics).toEqual([]);
   });
 
   it('retains KaTeX spans and MathML after DOMPurify', () => {
@@ -377,7 +396,7 @@ describe('githubMode raw HTML handling', () => {
   });
 
   it('github mode strips style attributes', () => {
-    const html = renderMarkdown(htmlInput, { githubMode: true });
+    const html = renderMarkdown(htmlInput, { platform: 'github' });
     const p = toDom(html).querySelector('p');
     expect(p).not.toBeNull();
     expect(p.textContent).toBe('hi');
@@ -393,8 +412,8 @@ describe('githubMode raw HTML handling', () => {
       '[bad link](javascript:alert(1))',
     ].join('\n\n');
 
-    for (const githubMode of [false, true]) {
-      const html = renderMarkdown(attack, { githubMode });
+    for (const platform of ['docu', 'github']) {
+      const html = renderMarkdown(attack, { platform });
       const dom = toDom(html);
       expect(dom.querySelector('script')).toBeNull();
       expect(html).not.toContain('onerror');
@@ -408,7 +427,7 @@ describe('githubMode raw HTML handling', () => {
   });
 
   it('github mode keeps KaTeX styles while stripping raw HTML styles', () => {
-    const html = renderMarkdown('$x^2$', { githubMode: true });
+    const html = renderMarkdown('$x^2$', { platform: 'github' });
     const dom = toDom(html);
     const katex = dom.querySelector('.katex');
     expect(katex).not.toBeNull();

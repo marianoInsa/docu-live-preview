@@ -4,8 +4,8 @@ import 'katex/dist/katex.min.css';
 import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
-import { renderMarkdown } from './markdown.js';
-import { htmlToMarkdown } from './html-to-markdown.js';
+import { createMarkdownEngine } from './engine/index.js';
+import { withMermaidLock } from './engine/mermaid.js';
 import {
     getDocumentTitle,
     sanitizeFilename,
@@ -17,7 +17,7 @@ import {
     exportPdf
 } from './export.js';
 import { copyPreviewToClipboard } from './clipboard.js';
-import { lintMarkdown, toMonacoMarkers } from './linter.js';
+import { toMonacoMarkers } from './engine/diagnostics.js';
 
 const NAMESPACE = 'com.doculivepreview';
 const STORAGE_KEYS = {
@@ -137,7 +137,9 @@ const init = () => {
     let mermaidRenderTimer = null;
     let mermaidRenderVersion = 0;
     let lintTimer = null;
+    let validationVersion = 0;
     let exportInProgress = false;
+    const engine = createMarkdownEngine();
 
     const normalizeBoolean = (value, fallback = false) => {
         if (value === true || value === 'true' || value === 1 || value === '1') return true;
@@ -296,7 +298,7 @@ const init = () => {
                 hasEdited = true;
             }
             renderPreview(value);
-            scheduleLint(value);
+            scheduleValidation(value);
             if (currentDocId) {
                 const saved = docStore.save(currentDocId, value);
                 updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
@@ -365,36 +367,41 @@ const init = () => {
         }
 
         const version = ++mermaidRenderVersion;
-        configureMermaid(theme);
-
-        const elements = /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')));
-        for (const [index, element] of elements.entries()) {
+        return withMermaidLock(async () => {
             if (version !== mermaidRenderVersion) {
                 return;
             }
+            configureMermaid(theme);
 
-            const source = element.dataset.mermaidSource || element.textContent;
-            element.dataset.mermaidSource = source;
-            element.classList.remove('mermaid-error');
-
-            const renderId = `mermaid-${Date.now()}-${version}-${index}`;
-            try {
-                const { svg, bindFunctions } = await mermaid.render(renderId, source, element);
+            const elements = /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')));
+            for (const [index, element] of elements.entries()) {
                 if (version !== mermaidRenderVersion) {
                     return;
                 }
-                element.innerHTML = svg;
-                if (typeof bindFunctions === 'function') {
-                    bindFunctions(element);
+
+                const source = element.dataset.mermaidSource || element.textContent;
+                element.dataset.mermaidSource = source;
+                element.classList.remove('mermaid-error');
+
+                const renderId = `mermaid-${Date.now()}-${version}-${index}`;
+                try {
+                    const { svg, bindFunctions } = await mermaid.render(renderId, source, element);
+                    if (version !== mermaidRenderVersion) {
+                        return;
+                    }
+                    element.innerHTML = svg;
+                    if (typeof bindFunctions === 'function') {
+                        bindFunctions(element);
+                    }
+                } catch (error) {
+                    if (version === mermaidRenderVersion) {
+                        showMermaidError(element, error);
+                    }
+                } finally {
+                    cleanupMermaidStray(renderId);
                 }
-            } catch (error) {
-                if (version === mermaidRenderVersion) {
-                    showMermaidError(element, error);
-                }
-            } finally {
-                cleanupMermaidStray(renderId);
             }
-        }
+        });
     };
 
     const scheduleMermaidRender = () => {
@@ -448,43 +455,129 @@ const init = () => {
     const renderPreview = (value) => {
         const output = document.querySelector('#output');
         if (!output) return;
-        output.innerHTML = renderMarkdown(value, { githubMode });
+        output.innerHTML = engine.render(value, { platform: githubMode ? 'github' : 'docu' }).html;
         enhancePreview();
         scheduleMermaidRender();
     };
 
-    // ----- linter -----
+    // ----- validation -----
 
-    const runLinter = (value) => {
+    const MARKER_OWNER = 'docu-validation';
+
+    const setValidationMarkers = (diagnostics) => {
         if (!editor || !monaco.editor || typeof monaco.editor.setModelMarkers !== 'function') return;
         const model = editor.getModel();
         if (!model) return;
-        const text = typeof value === 'string' ? value : '';
-        let markers = [];
-        if (text.trim() !== '' && text.length <= LINT_MAX_CHARS) {
-            try {
-                markers = toMonacoMarkers(lintMarkdown(text), monaco);
-            } catch {
-                markers = [];
-            }
-        }
-        monaco.editor.setModelMarkers(model, 'markdownlint', markers);
+        monaco.editor.setModelMarkers(model, MARKER_OWNER, toMonacoMarkers(diagnostics, monaco));
     };
 
-    const scheduleLint = (value) => {
+    const updateValidationStatus = ({ severity, text }) => {
+        const element = /** @type {HTMLElement | null} */ (document.querySelector('#validation-status'));
+        if (!element) return;
+        if (!text) {
+            element.hidden = true;
+            element.textContent = '';
+            element.className = 'validation-status';
+            return;
+        }
+        element.hidden = false;
+        element.textContent = text;
+        element.className = `validation-status validation-status-${severity}`;
+    };
+
+    const describeValidationResult = (result) => {
+        if (result.status === 'error') {
+            const failed = (result.checks || []).find((check) => check.status === 'failed');
+            const message = failed?.error?.message || 'Unknown validation error';
+            return { severity: 'error', text: `Validation failed: ${message}` };
+        }
+        if (result.status === 'incomplete') {
+            const skipped = (result.checks || []).filter((check) => check.status === 'skipped');
+            const descriptions = skipped.map((check) => {
+                if (check.id === 'markdownlint' && check.reason === 'size-limit') {
+                    const maxLength = check.details?.maxLength;
+                    const limit = Number.isFinite(maxLength)
+                        ? maxLength.toLocaleString('en-US')
+                        : 'the size limit';
+                    return `Markdown lint skipped for documents over ${limit} characters.`;
+                }
+                const reason = check.reason ? ` (${check.reason})` : '';
+                return `${check.id} check skipped${reason}.`;
+            });
+            return {
+                severity: 'incomplete',
+                text: `Validation incomplete: ${descriptions.join(' ') || 'some checks were skipped.'}`
+            };
+        }
+        const count = Array.isArray(result.diagnostics) ? result.diagnostics.length : 0;
+        if (count > 0) {
+            return { severity: 'findings', text: `${count} ${count === 1 ? 'problem' : 'problems'}` };
+        }
+        return { severity: 'clean', text: '' };
+    };
+
+    const clearValidationUi = () => {
+        setValidationMarkers([]);
+        updateValidationStatus({ severity: 'clean', text: '' });
+    };
+
+    const runValidation = async (text, version) => {
+        let result;
+        let error;
+        let failed = false;
+        try {
+            result = await engine.validate(text, {
+                maxLength: LINT_MAX_CHARS,
+                platform: githubMode ? 'github' : 'docu'
+            });
+        } catch (caught) {
+            failed = true;
+            error = caught;
+        }
+        if (version !== validationVersion) return;
+        try {
+            if (failed) {
+                setValidationMarkers([]);
+                const message = error && typeof error.message === 'string' ? error.message : String(error);
+                updateValidationStatus({ severity: 'error', text: `Validation failed: ${message}` });
+            } else {
+                setValidationMarkers(result.diagnostics);
+                updateValidationStatus(describeValidationResult(result));
+            }
+        } catch {
+            // Marker and status updates are best-effort UI work.
+        }
+    };
+
+    const scheduleValidation = (value) => {
         if (lintTimer) {
             clearTimeout(lintTimer);
             lintTimer = null;
         }
         const text = typeof value === 'string' ? value : '';
-        if (text.trim() === '') {
-            runLinter('');
+        const version = ++validationVersion;
+        if (text.length <= LINT_MAX_CHARS && text.trim() === '') {
+            clearValidationUi();
             return;
         }
         lintTimer = setTimeout(() => {
             lintTimer = null;
-            runLinter(text);
+            runValidation(text, version);
         }, LINT_DELAY_MS);
+    };
+
+    const validateNow = (value) => {
+        if (lintTimer) {
+            clearTimeout(lintTimer);
+            lintTimer = null;
+        }
+        const text = typeof value === 'string' ? value : '';
+        const version = ++validationVersion;
+        if (text.length <= LINT_MAX_CHARS && text.trim() === '') {
+            clearValidationUi();
+            return;
+        }
+        runValidation(text, version);
     };
 
     // ----- scroll sync + headings -----
@@ -651,11 +744,7 @@ const init = () => {
         presetValue(content);
         renderPreview(content);
         renderTabs();
-        if (lintTimer) {
-            clearTimeout(lintTimer);
-            lintTimer = null;
-        }
-        runLinter(content);
+        validateNow(content);
         if (updateHash) replaceUrlHash(encodeDocHash(doc.id));
         scrollBothTop();
         hasEdited = false;
@@ -699,7 +788,7 @@ const init = () => {
             if (editor) {
                 presetValue(content);
                 renderPreview(content);
-                scheduleLint(content);
+                scheduleValidation(content);
                 if (currentDocId) {
                     const saved = docStore.save(currentDocId, content);
                     updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(content));
@@ -721,11 +810,7 @@ const init = () => {
             activeShareHash = null;
             replaceUrlHash(encodeDocHash(currentDocId));
         }
-        if (lintTimer) {
-            clearTimeout(lintTimer);
-            lintTimer = null;
-        }
-        runLinter(value);
+        validateNow(value);
         scrollBothTop();
         hasEdited = false;
     };
@@ -885,7 +970,7 @@ const init = () => {
             if (editor) {
                 const value = editor.getValue();
                 renderPreview(value);
-                scheduleLint(value);
+                scheduleValidation(value);
             }
         });
     };
@@ -1046,7 +1131,7 @@ const init = () => {
                 let newFilename = fileName;
                 if (isHtmlFile) {
                     try {
-                        markdown = htmlToMarkdown(content);
+                        markdown = engine.htmlToMarkdown(content);
                     } catch {
                         window.alert('Unable to convert this HTML file. Please try again.');
                         return;
@@ -1114,7 +1199,7 @@ const init = () => {
                 }
                 let markdown = '';
                 try {
-                    markdown = htmlToMarkdown(html);
+                    markdown = engine.htmlToMarkdown(html);
                 } catch {
                     markdown = '';
                 }

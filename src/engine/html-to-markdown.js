@@ -335,12 +335,16 @@ function collapseBlankLinesOutsideFences(md) {
   return out.join('\n');
 }
 
-export function htmlToMarkdown(html) {
+/**
+ * @param {string | null | undefined} html
+ * @param {any} adapter
+ */
+export function htmlToMarkdown(html, adapter) {
   if (html === null || html === undefined) return '';
   const source = String(html);
   if (!source.trim()) return '';
 
-  const root = new DOMParser().parseFromString(source, 'text/html');
+  const root = adapter.parseHtml(source);
   const md = renderNodes(root.body.childNodes, { listDepth: 0 });
   const trimmed = md.replace(/\r\n?/g, '\n').trim();
   if (!trimmed) return '';

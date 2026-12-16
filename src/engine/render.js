@@ -1,7 +1,9 @@
 import { Marked, Renderer } from 'marked';
-import DOMPurify from 'dompurify';
-import katex from 'katex';
 import { get as getEmoji } from 'node-emoji';
+import { formatMathError, renderMath } from './math.js';
+import { sortDiagnostics } from './diagnostics.js';
+import { mapTokenLocations } from './positions.js';
+import { checkPlatform } from './platform.js';
 
 const ALERT_TITLES = {
   note: 'Note',
@@ -87,19 +89,19 @@ function uniqueSlug(slug, used) {
   return candidate;
 }
 
-function renderMath(tex, displayMode) {
-  try {
-    return katex.renderToString(tex, {
-      throwOnError: false,
-      strict: 'ignore',
-      displayMode,
-    });
-  } catch {
-    return escapeHtml(tex);
-  }
+function reportInvalidMath(context, token, error) {
+  const location = context.locations.get(token)
+    || { file: context.file, line: 1, column: 1 };
+  context.diagnostics.push({
+    ruleId: 'katex/invalid-math',
+    severity: 'error',
+    source: 'katex',
+    message: formatMathError(error),
+    location,
+  });
 }
 
-function createMathBlockExtension() {
+function createMathBlockExtension(context) {
   return {
     name: 'mathBlock',
     level: 'block',
@@ -116,12 +118,13 @@ function createMathBlockExtension() {
       return { type: 'mathBlock', raw: match[0], text };
     },
     renderer(token) {
-      return `<div class="math-block">${renderMath(token.text, true)}</div>\n`;
+      const html = renderMath(token.text, true, (error) => reportInvalidMath(context, token, error));
+      return `<div class="math-block">${html}</div>\n`;
     },
   };
 }
 
-function createMathInlineExtension() {
+function createMathInlineExtension(context) {
   return {
     name: 'mathInline',
     level: 'inline',
@@ -161,7 +164,11 @@ function createMathInlineExtension() {
       return undefined;
     },
     renderer(token) {
-      return renderMath(token.text, Boolean(token.display));
+      return renderMath(
+        token.text,
+        Boolean(token.display),
+        (error) => reportInvalidMath(context, token, error),
+      );
     },
   };
 }
@@ -248,11 +255,156 @@ function hasInlineContent(tokens) {
   });
 }
 
-function stripStyleAttributes(html) {
-  return html.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, '');
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title']);
+
+function findTagEnd(html, start) {
+  let quote = '';
+  let afterEquals = false;
+  let inUnquotedValue = false;
+  for (let index = start; index < html.length; index += 1) {
+    const char = html[index];
+    if (quote) {
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (inUnquotedValue) {
+      if (char === '>') return index;
+      if (/\s/.test(char)) inUnquotedValue = false;
+      continue;
+    }
+    if (char === '>') return index;
+    if (char === '=') {
+      afterEquals = true;
+      continue;
+    }
+    if (afterEquals) {
+      if (char === '"' || char === "'") {
+        quote = char;
+        afterEquals = false;
+      } else if (!/\s/.test(char)) {
+        inUnquotedValue = true;
+        afterEquals = false;
+      }
+    }
+  }
+  return -1;
+}
+
+function findCommentEnd(html, start) {
+  if (html.startsWith('<!-->', start)) return start + 5;
+  if (html.startsWith('<!--->', start)) return start + 6;
+  const normal = html.indexOf('-->', start + 4);
+  const bang = html.indexOf('--!>', start + 4);
+  let end = -1;
+  if (normal !== -1) end = normal + 3;
+  if (bang !== -1 && (end === -1 || bang + 4 < end)) end = bang + 4;
+  return end;
+}
+
+function cleanStartTag(tag) {
+  let index = 1;
+  while (index < tag.length - 1 && !/[\s/>]/.test(tag[index])) index += 1;
+  let result = tag.slice(0, index);
+  while (index < tag.length - 1) {
+    const whitespaceStart = index;
+    while (index < tag.length - 1 && /\s/.test(tag[index])) index += 1;
+    const whitespace = tag.slice(whitespaceStart, index);
+    if (index >= tag.length - 1) {
+      result += whitespace;
+      break;
+    }
+    if (tag[index] === '/' || tag[index] === '=') {
+      result += whitespace + tag[index];
+      index += 1;
+      continue;
+    }
+    const nameStart = index;
+    while (index < tag.length - 1 && !/[\s=/>]/.test(tag[index])) index += 1;
+    const name = tag.slice(nameStart, index);
+    let end = index;
+    while (end < tag.length - 1 && /\s/.test(tag[end])) end += 1;
+    if (tag[end] === '=') {
+      end += 1;
+      while (end < tag.length - 1 && /\s/.test(tag[end])) end += 1;
+      const quote = tag[end];
+      if (quote === '"' || quote === "'") {
+        end += 1;
+        while (end < tag.length - 1 && tag[end] !== quote) end += 1;
+        if (end < tag.length - 1) end += 1;
+      } else {
+        while (end < tag.length - 1 && !/\s/.test(tag[end]) && tag[end] !== '>') end += 1;
+      }
+    }
+    const rawAttribute = tag.slice(nameStart, end);
+    if (name.toLowerCase() !== 'style') result += whitespace + rawAttribute;
+    index = end > nameStart ? end : nameStart + 1;
+  }
+  return `${result}>`;
+}
+
+function stripStylesFromHtml(html) {
+  let result = '';
+  let index = 0;
+  while (index < html.length) {
+    const tagStart = html.indexOf('<', index);
+    if (tagStart === -1) {
+      result += html.slice(index);
+      break;
+    }
+    result += html.slice(index, tagStart);
+
+    if (html.startsWith('<!--', tagStart)) {
+      const end = findCommentEnd(html, tagStart);
+      if (end === -1) {
+        result += html.slice(tagStart);
+        break;
+      }
+      result += html.slice(tagStart, end);
+      index = end;
+      continue;
+    }
+    if (html.startsWith('</', tagStart) || html.startsWith('<!', tagStart) || html.startsWith('<?', tagStart)) {
+      const end = html.indexOf('>', tagStart + 2);
+      const stop = end === -1 ? html.length : end + 1;
+      result += html.slice(tagStart, stop);
+      index = stop;
+      continue;
+    }
+    if (!/[A-Za-z]/.test(html[tagStart + 1] || '')) {
+      result += '<';
+      index = tagStart + 1;
+      continue;
+    }
+
+    const tagEnd = findTagEnd(html, tagStart + 1);
+    if (tagEnd === -1) {
+      result += html.slice(tagStart);
+      break;
+    }
+    const rawTag = html.slice(tagStart, tagEnd + 1);
+    result += cleanStartTag(rawTag);
+    index = tagEnd + 1;
+
+    const tagName = rawTag.slice(1).match(/^[^\s/>]+/)?.[0]?.toLowerCase() || '';
+    if (RAW_TEXT_TAGS.has(tagName)) {
+      const rest = html.slice(index);
+      const closing = new RegExp(`</${tagName}(?=[\\s/>])`, 'i').exec(rest);
+      if (!closing) {
+        result += rest;
+        break;
+      }
+      const closeStart = index + closing.index;
+      result += html.slice(index, closeStart);
+      index = closeStart;
+    }
+  }
+  return result;
 }
 
 class MarkdownRenderer extends Renderer {
+  /**
+   * @param {{ githubMode?: boolean }} [options]
+   */
   constructor({ githubMode = false } = {}) {
     super();
     this.githubMode = githubMode;
@@ -262,7 +414,8 @@ class MarkdownRenderer extends Renderer {
 
   html(token) {
     const html = super.html(token);
-    return this.githubMode ? stripStyleAttributes(html) : html;
+    if (!this.githubMode) return html;
+    return stripStylesFromHtml(html);
   }
 
   code(token) {
@@ -317,26 +470,74 @@ class MarkdownRenderer extends Renderer {
   }
 }
 
-export function renderMarkdown(markdown, { githubMode = false } = {}) {
-  const input = typeof markdown === 'string' ? markdown : '';
+const hookedPurifiers = new WeakSet();
+let generatedHeadingIds = new Set();
+
+function getPurifier(adapter, headingIds) {
+  const purifier = adapter.createPurifier();
+  generatedHeadingIds = headingIds;
+  if (!hookedPurifiers.has(purifier)) {
+    // DOMPurify strips id/name values that match document properties (e.g. "title").
+    // Keep ids we generated for headings so internal links still resolve.
+    purifier.addHook('uponSanitizeAttribute', (node, data) => {
+      if (data.attrName !== 'id' || !generatedHeadingIds.has(data.attrValue)) return;
+      const tagName = (node.tagName || node.nodeName || '').toLowerCase();
+      if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
+    });
+    hookedPurifiers.add(purifier);
+  }
+  return purifier;
+}
+
+function createMarked(mathContext) {
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
     extensions: [
-      createMathBlockExtension(),
-      createMathInlineExtension(),
+      createMathBlockExtension(mathContext),
+      createMathInlineExtension(mathContext),
       createEmojiExtension(),
       createHighlightExtension(),
     ],
   });
-  const renderer = new MarkdownRenderer({ githubMode });
-  const rawHtml = marked.parse(input, { renderer });
-  const purifier = typeof window !== 'undefined' ? DOMPurify(window) : DOMPurify;
-  // DOMPurify strips id/name values that match document properties (e.g. "title").
-  // Keep ids we generated for headings so internal links still resolve.
-  purifier.addHook('uponSanitizeAttribute', (node, data) => {
-    if (data.attrName !== 'id' || !renderer.generatedHeadingIds.has(data.attrValue)) return;
-    const tagName = (node.tagName || node.nodeName || '').toLowerCase();
-    if (/^h[1-6]$/.test(tagName)) data.forceKeepAttr = true;
-  });
-  return purifier.sanitize(/** @type {string} */ (rawHtml));
+  return marked;
+}
+
+/**
+ * Lexes Markdown with the same extensions used for rendering and maps token locations.
+ * @param {string} markdown
+ * @param {{ file?: string | null, diagnostics?: any[], mapLocations?: boolean }} [options]
+ */
+export function lexMarkdown(markdown, { file = null, diagnostics = [], mapLocations = true } = {}) {
+  const input = typeof markdown === 'string' ? markdown : '';
+  const mathContext = { diagnostics, file, locations: new WeakMap() };
+  const marked = createMarked(mathContext);
+  const tokens = marked.lexer(input);
+  const locations = mapLocations ? mapTokenLocations(tokens, input, file) : null;
+  return { tokens, locations };
+}
+
+/**
+ * @param {string} markdown
+ * @param {{ adapter?: any, platform?: string, file?: string | null }} [options]
+ */
+export function renderMarkdown(markdown, { adapter, platform = 'docu', file = null } = {}) {
+  const input = typeof markdown === 'string' ? markdown : '';
+  const diagnostics = [];
+  const mathContext = { diagnostics, file, locations: new WeakMap() };
+  const marked = createMarked(mathContext);
+  const tokens = marked.lexer(input);
+  mathContext.locations = mapTokenLocations(tokens, input, file);
+  diagnostics.push(...checkPlatform(tokens, {
+    platform,
+    locations: mathContext.locations,
+    file,
+    adapter,
+  }));
+  const renderer = new MarkdownRenderer({ githubMode: platform === 'github' });
+  const rawHtml = marked.parser(tokens, { ...marked.defaults, renderer });
+  const purifier = getPurifier(adapter, renderer.generatedHeadingIds);
+  return {
+    html: purifier.sanitize(/** @type {string} */ (rawHtml)),
+    diagnostics: sortDiagnostics(diagnostics),
+  };
 }
