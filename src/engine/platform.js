@@ -1,3 +1,6 @@
+import { htmlHasStyleAttribute } from './html-styles.js';
+import { visitTokens } from './mermaid-fences.js';
+
 export const PLATFORM_PROFILES = {
   docu: {
     id: 'docu',
@@ -48,39 +51,12 @@ function fallbackLocation(file) {
 }
 
 /**
- * Detects style attributes on parsed tags, ignoring style text inside comments,
- * quoted attribute values, text nodes, and script/style bodies.
- * @param {any} adapter
- * @param {string} html
- */
-function hasStyleAttribute(adapter, html) {
-  const template = adapter.document.createElement('template');
-  template.innerHTML = html;
-  return Boolean(template.content?.querySelector?.('[style]'));
-}
-
-function visitTokens(tokens, visit) {
-  for (const token of tokens || []) {
-    if (!token || typeof token !== 'object') continue;
-    visit(token);
-    if (Array.isArray(token.tokens)) visitTokens(token.tokens, visit);
-    if (Array.isArray(token.items)) visitTokens(token.items, visit);
-    if (Array.isArray(token.header)) visitTokens(token.header, visit);
-    if (Array.isArray(token.rows)) {
-      for (const row of token.rows) {
-        if (Array.isArray(row)) visitTokens(row, visit);
-      }
-    }
-  }
-}
-
-/**
  * Collects platform-specific diagnostics for a token tree.
  * @param {any[]} tokens
- * @param {{ platform?: string, locations?: WeakMap<object, any>, file?: string | null, adapter?: any }} [options]
+ * @param {{ platform?: string, locations?: WeakMap<object, any>, file?: string | null }} [options]
  */
 export function checkPlatform(tokens, {
-  platform = 'docu', locations, file = null, adapter,
+  platform = 'docu', locations, file = null,
 } = {}) {
   if (platform !== 'github') return [];
 
@@ -98,7 +74,7 @@ export function checkPlatform(tokens, {
       });
     } else if (token.type === 'html') {
       const html = typeof token.text === 'string' ? token.text : token.raw;
-      if (typeof html === 'string' && hasStyleAttribute(adapter, html)) {
+      if (typeof html === 'string' && htmlHasStyleAttribute(html)) {
         diagnostics.push({
           ruleId: 'platform/github/raw-html-style-stripped',
           severity: 'warning',

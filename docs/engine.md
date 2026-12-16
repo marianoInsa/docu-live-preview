@@ -68,6 +68,8 @@ The object returned by `createMarkdownEngine` (and `createNodeEngine`) has four 
 
 Renders Markdown with Marked (GFM enabled, line breaks disabled) plus extensions for math, emoji shortcodes, `==highlight==`, alerts, task lists, heading ids, and Mermaid fences. Raw HTML and generated HTML are sanitized through the adapter's DOMPurify instance before returning.
 
+The internal implementation is split into a DOM-free `compileMarkdown()` step (raw HTML, heading ids, diagnostics, optional Mermaid fences and blocks) and `sanitizeCompiledHtml()` (DOMPurify on the supplied adapter). The public `render()` method composes both synchronously and keeps the same result contract. Browser workers use the compile step without a DOM; the browser UI sanitizes on the main thread. See [Large-Document Responsiveness Design](design/large-document-responsiveness.md) for measurements and limits.
+
 Returns:
 
 ```js
@@ -353,12 +355,17 @@ The engine accepts in-memory config objects only. There is no filesystem config 
 
 ## UI validation behavior
 
-The UI creates one browser engine (`createMarkdownEngine()`) and uses `validate` with the selected platform.
+The UI creates one browser engine (`createMarkdownEngine()`) with a browser DOM adapter and uses the engine for the synchronous small-document path, validation fallback, and HTML conversion.
 
+- Documents up to `2,000` characters render and validate synchronously through the engine. Larger documents use two module Web Workers: one for `compileMarkdown()` and one for markdownlint. A busy worker is terminated and recreated when a newer revision supersedes its work.
+- Every edit creates one revision state. Compile and lint results, Mermaid validation, and synchronous fallback results are applied only when they still belong to the current revision. A newer edit invalidates older preview and validation results.
+- Preview sanitization stays on the main thread because DOMPurify needs a DOM. Compiled raw HTML is emitted per top-level block when the document has no raw HTML tokens; blocks are sanitized with DOMPurify, parsed separately, cached in a bounded 5,000-block cache, and reconciled by key. Preparation yields every 8 ms so typing stays responsive. A document with any raw HTML token uses one full-document sanitization block to preserve cross-block raw HTML structure.
+- Top-level preview blocks are reused when unchanged, preserving Mermaid SVGs, code-copy buttons, listeners, task inputs, and focus. Documents over `20,000` characters enable `content-visibility: auto` on top-level blocks; print and export/PDF disable it. Short documents keep normal layout and exact scroll behavior.
+- Mermaid syntax validation runs on the main thread under the shared Mermaid lock using fence sources and locations returned by the compile worker.
 - Validation is debounced by `200` ms on edits and flushed on demand.
 - Empty or whitespace-only editor content at or below `LINT_MAX_CHARS` clears validation immediately without calling the engine. Larger whitespace-only content still runs validation so the size-limit `incomplete` status is shown.
 - `LINT_MAX_CHARS` is `100000`. The UI passes `maxLength: 100000`, so Markdown lint is skipped for longer documents while math, Mermaid, and platform checks still run. This produces an `incomplete` result if no check failed.
-- Outdated async validation results are ignored using a version counter.
+- If module workers are unavailable or fail, the UI falls back to the synchronous engine path for the current revision.
 - Status display:
   - `error`: shows `Validation failed: <message>` from the first failed check.
   - `incomplete`: shows `Validation incomplete: <descriptions>`, where each skipped check contributes a sentence. For the size limit it shows `Validation incomplete: Markdown lint skipped for documents over 100,000 characters.`; other skipped checks use `<id> check skipped (<reason>).`, omitting the parenthesized reason when none is present. If no skipped check descriptions exist, it falls back to `Validation incomplete: some checks were skipped.`.
@@ -417,7 +424,11 @@ Failed result (aggregate `error`): an invalid lint config fails `markdownlint` w
 - The GitHub profile covers only highlight and raw HTML style diagnostics plus style stripping. Other platform differences are explicitly non-guaranteed.
 - Lint per-call config replaces the engine-level `lintConfig` instead of merging with it, and merging over canonical defaults is shallow.
 - There is no filesystem lint config loader yet.
-- `lint` is synchronous and can block on very large inputs; the UI skips lint above `100000` characters with an `incomplete` status.
+- `lint` is synchronous and can block on very large inputs; the UI runs lint in a worker up to `100000` characters and skips lint above that limit with an `incomplete` status.
+- Browser previews without raw HTML tokens sanitize and parse per compiled block. A document containing any raw HTML token falls back to one full-document sanitization pass on the main thread, so very large documents with raw HTML can still block during sanitization.
+- A single top-level block is sanitized and parsed as a unit; editing one huge block pays the whole-block update cost.
+- `content-visibility` approximates off-screen block heights. Scroll synchronization remains ratio-based, but scrollbar extents for documents over `20,000` characters can adjust as off-screen blocks render.
+- The browser preview's per-block paths are implemented in `src/main.js`, `src/preview-dom.js`, `src/preview-runtime.js`, `src/engine/worker-core.js`, and `src/engine/worker.js`; the public Node engine keeps synchronous `render()` and `validate()`.
 - `htmlToMarkdown` is a pragmatic converter, not a lossless round-trip serializer. Unsupported markup or attributes are dropped.
 - The UI skips validation entirely for empty or whitespace-only content up to `LINT_MAX_CHARS` and treats that as no status rather than a clean engine result. Larger whitespace-only content is validated and can show an `incomplete` size-limit status.
 - `render` diagnostics are sorted deterministically by file, line, column, end position, source, rule id, and message. Use `sortDiagnostics` from `src/engine/diagnostics.js` if a consumer needs to re-sort a derived list.

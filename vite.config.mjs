@@ -18,6 +18,15 @@ export default {
     define: {
         __COMMIT_HASH__: JSON.stringify(commitHash)
     },
+    worker: {
+        format: 'es'
+    },
+    resolve: {
+        alias: {
+            // The browser build of this package touches document at module load, which breaks Web Workers.
+            'decode-named-character-reference': resolve('node_modules/decode-named-character-reference/index.js')
+        }
+    },
     plugins: [{
         name: 'update-css-versions',
         buildStart() {

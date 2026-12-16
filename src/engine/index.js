@@ -2,20 +2,11 @@ import { DEFAULT_LINT_CONFIG, lintMarkdown } from './lint.js';
 import { createBrowserDomAdapter } from './dom.js';
 import { renderMarkdown } from './render.js';
 import { htmlToMarkdown as convertHtmlToMarkdown } from './html-to-markdown.js';
-import { combineChecks, sortDiagnostics } from './diagnostics.js';
 import { checkMermaid } from './mermaid.js';
+import { composeValidation } from './validation.js';
 
 function errorMessage(error) {
   return error && typeof error.message === 'string' ? error.message : String(error);
-}
-
-function renderFailureCheck(id, error) {
-  return {
-    id,
-    status: 'failed',
-    diagnostics: [],
-    error: { code: 'RENDER_ERROR', message: errorMessage(error) },
-  };
 }
 
 /**
@@ -79,40 +70,16 @@ export function createMarkdownEngine({
       const text = typeof markdown === 'string' ? markdown : '';
       const lintCheck = runLint(text, { config, file, maxLength });
 
-      let renderDiagnostics = null;
+      let compileResult = null;
       let renderError = null;
       try {
-        renderDiagnostics = renderMarkdown(text, { adapter, platform, file }).diagnostics;
+        compileResult = { diagnostics: renderMarkdown(text, { adapter, platform, file }).diagnostics };
       } catch (error) {
         renderError = error;
       }
 
-      let mathCheck;
-      let platformCheck;
-      if (renderDiagnostics) {
-        const mathDiagnostics = sortDiagnostics(
-          renderDiagnostics.filter((diagnostic) => diagnostic.source === 'katex'),
-        );
-        const platformDiagnostics = sortDiagnostics(
-          renderDiagnostics.filter((diagnostic) => diagnostic.source === 'platform'),
-        );
-        mathCheck = {
-          id: 'math',
-          status: mathDiagnostics.length > 0 ? 'findings' : 'passed',
-          diagnostics: mathDiagnostics,
-        };
-        platformCheck = {
-          id: 'platform',
-          status: platformDiagnostics.length > 0 ? 'findings' : 'passed',
-          diagnostics: platformDiagnostics,
-        };
-      } else {
-        mathCheck = renderFailureCheck('math', renderError);
-        platformCheck = renderFailureCheck('platform', renderError);
-      }
-
       const mermaidCheck = await checkMermaid(text, { file, dom: adapter });
-      return combineChecks([lintCheck, mathCheck, mermaidCheck, platformCheck]);
+      return composeValidation({ lintCheck, compileResult, renderError, mermaidCheck });
     },
     htmlToMarkdown(html) {
       return convertHtmlToMarkdown(html, adapter);
