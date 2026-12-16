@@ -517,21 +517,30 @@ const init = () => {
 
     const runValidation = async (text, version) => {
         let result;
+        let error;
+        let failed = false;
         try {
             result = await engine.validate(text, {
                 maxLength: LINT_MAX_CHARS,
                 platform: githubMode ? 'github' : 'docu'
             });
-        } catch (error) {
-            if (version !== validationVersion) return;
-            setValidationMarkers([]);
-            const message = error && typeof error.message === 'string' ? error.message : String(error);
-            updateValidationStatus({ severity: 'error', text: `Validation failed: ${message}` });
-            return;
+        } catch (caught) {
+            failed = true;
+            error = caught;
         }
         if (version !== validationVersion) return;
-        setValidationMarkers(result.diagnostics);
-        updateValidationStatus(describeValidationResult(result));
+        try {
+            if (failed) {
+                setValidationMarkers([]);
+                const message = error && typeof error.message === 'string' ? error.message : String(error);
+                updateValidationStatus({ severity: 'error', text: `Validation failed: ${message}` });
+            } else {
+                setValidationMarkers(result.diagnostics);
+                updateValidationStatus(describeValidationResult(result));
+            }
+        } catch {
+            // Marker and status updates are best-effort UI work.
+        }
     };
 
     const scheduleValidation = (value) => {
@@ -541,7 +550,7 @@ const init = () => {
         }
         const text = typeof value === 'string' ? value : '';
         const version = ++validationVersion;
-        if (text.trim() === '') {
+        if (text.length <= LINT_MAX_CHARS && text.trim() === '') {
             clearValidationUi();
             return;
         }
@@ -558,7 +567,7 @@ const init = () => {
         }
         const text = typeof value === 'string' ? value : '';
         const version = ++validationVersion;
-        if (text.trim() === '') {
+        if (text.length <= LINT_MAX_CHARS && text.trim() === '') {
             clearValidationUi();
             return;
         }

@@ -170,3 +170,60 @@ test('documents over 100k characters show visible incomplete validation status',
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);
 });
+
+test('whitespace-only documents over 100k characters show incomplete validation status', async ({ page }) => {
+  test.setTimeout(120000);
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  const whitespace = '\n'.repeat(100001);
+  expect(whitespace.trim()).toBe('');
+  expect(whitespace.length).toBeGreaterThan(100000);
+
+  await setEditorViaClipboard(page, whitespace);
+
+  await expect(status(page)).toBeVisible({ timeout: 15000 });
+  await expect(status(page)).toHaveText(
+    'Validation incomplete: Markdown lint skipped for documents over 100,000 characters.',
+    { timeout: 15000 }
+  );
+  await expect(status(page)).toHaveClass(/validation-status-incomplete/);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('validation UI update failures do not become unhandled rejections', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  await page.evaluate(() => {
+    const testWindow = /** @type {any} */ (window);
+    testWindow.__validationRejections = [];
+    window.addEventListener('unhandledrejection', (event) => {
+      testWindow.__validationRejections.push(String(event.reason?.message || event.reason));
+    });
+    const element = document.querySelector('#validation-status');
+    Object.defineProperty(element, 'className', {
+      configurable: true,
+      get() {
+        return this.getAttribute('class') || '';
+      },
+      set() {
+        throw new Error('status update boom');
+      },
+    });
+  });
+
+  await setEditor(page, '# Lint Sample   \n\n\n\nText with trailing spaces   \n');
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+
+  const rejections = await page.evaluate(() => {
+    const testWindow = /** @type {any} */ (window);
+    return testWindow.__validationRejections;
+  });
+  expect(rejections).toEqual([]);
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
