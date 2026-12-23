@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { composeValidation } from '../../src/engine/validation.js';
 import { checkMermaidFences } from '../../src/engine/mermaid.js';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 /** @type {import('../../src/engine/diagnostics.js').CheckResult} */
 const lintPassed = { id: 'markdownlint', status: 'passed', diagnostics: [] };
@@ -62,6 +66,17 @@ describe('browser validation composition', () => {
       error: { code: 'RENDER_ERROR', message: 'render boom' },
     });
   });
+
+  it('forwards uncheckedFeatures into coverage.uncheckedFeatures', () => {
+    const result = composeValidation({
+      lintCheck: lintPassed,
+      compileResult: { diagnostics: [] },
+      mermaidCheck: mermaidPassed,
+      uncheckedFeatures: ['github-remote'],
+    });
+
+    expect(result.coverage.uncheckedFeatures).toEqual(['github-remote']);
+  });
 });
 
 describe('Mermaid fence validation from compiled locations', () => {
@@ -77,5 +92,42 @@ describe('Mermaid fence validation from compiled locations', () => {
     expect(invalid.status).toBe('findings');
     expect(invalid.diagnostics[0].location.line).toBeGreaterThanOrEqual(6);
     expect(invalid.diagnostics[0].location.file).toBe('doc.md');
+  });
+
+  it('returns skipped when cancelled before start', async () => {
+    const result = await checkMermaidFences(
+      [{ text: 'graph TD\nA-->B', location: { file: 'doc.md', line: 1, column: 1 } }],
+      { isCancelled: () => true },
+    );
+
+    expect(result).toEqual({
+      id: 'mermaid',
+      status: 'skipped',
+      reason: 'cancelled',
+      diagnostics: [],
+    });
+  });
+
+  it('stops between fences when cancelled mid-loop', async () => {
+    const mermaid = (await import('mermaid')).default;
+    let cancelled = false;
+    const parseSpy = vi.spyOn(mermaid, 'parse').mockImplementation(async () => {
+      cancelled = true;
+      return { diagramType: 'flowchart', config: {} };
+    });
+
+    const fences = [
+      { text: 'graph TD\nA-->B', location: { file: 'doc.md', line: 1, column: 1 } },
+      { text: 'graph TD\nB-->C', location: { file: 'doc.md', line: 6, column: 1 } },
+    ];
+    const result = await checkMermaidFences(fences, { isCancelled: () => cancelled });
+
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      id: 'mermaid',
+      status: 'skipped',
+      reason: 'cancelled',
+      diagnostics: [],
+    });
   });
 });

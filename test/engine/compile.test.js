@@ -107,6 +107,7 @@ describe('compile and sanitize split', () => {
     const compiled = compileMarkdown(markdown, { platform: 'github', collectBlocks: true });
 
     expect(Array.isArray(compiled.blocks)).toBe(true);
+    expect(compiled.hasRawHtml).toBe(false);
     expect(compiled.blocks.length).toBeGreaterThan(2);
     expect(compiled.blocks.map((block) => block.rawHtml).join('')).toBe(compiled.rawHtml);
     const sanitizedByBlock = compiled.blocks
@@ -122,8 +123,35 @@ describe('compile and sanitize split', () => {
     const markdown = '<div style="color:red">\n\nhello\n\n</div>\n\n<span>inline</span>';
     const compiled = compileMarkdown(markdown, { platform: 'github', collectBlocks: true });
 
+    expect(compiled.hasRawHtml).toBe(true);
     expect(compiled.blocks).toHaveLength(1);
     expect(compiled.blocks[0].rawHtml).toBe(compiled.rawHtml);
+  });
+
+  it('handles exotic raw-HTML style attributes conservatively in github mode', () => {
+    const adapter = createBrowserDomAdapter();
+    const cases = [
+      { markdown: '<noscript><p style="color:red">x</p></noscript>', expectDiagnostic: true },
+      { markdown: '<noscript style="color:red">x</noscript>', expectDiagnostic: true },
+      { markdown: '<template><p style="color:red">x</p></template>', expectDiagnostic: true },
+      { markdown: '<template style="color:red"><p>x</p></template>', expectDiagnostic: true },
+      { markdown: '<textarea><p style="color:red">x</p></textarea>', expectDiagnostic: false },
+      { markdown: '<title><p style="color:red">x</p></title>', expectDiagnostic: false },
+    ];
+
+    for (const { markdown, expectDiagnostic } of cases) {
+      const compiled = compileMarkdown(markdown, { platform: 'github' });
+      const styleDiagnostics = compiled.diagnostics.filter(
+        (d) => d.ruleId === 'platform/github/raw-html-style-stripped',
+      );
+      if (expectDiagnostic) {
+        expect(styleDiagnostics).toHaveLength(1);
+        const html = sanitizeCompiledHtml(compiled, { adapter });
+        expect(html).not.toContain('style=');
+      } else {
+        expect(styleDiagnostics).toHaveLength(0);
+      }
+    }
   });
 
   it('collects no fences or blocks unless requested', () => {

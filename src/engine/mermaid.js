@@ -100,10 +100,19 @@ async function withParserDom(dom, callback) {
  *   file?: string | null,
  *   dom?: any,
  *   parseFences?: (fences: Array<{ text: string, location: any }>, file: string | null) => Promise<any[]>,
+ *   isCancelled?: () => boolean,
  * }} [options]
  * @returns {Promise<import('./diagnostics.js').CheckResult>}
  */
-export async function checkMermaidFences(fences, { file = null, dom, parseFences: parse } = {}) {
+export async function checkMermaidFences(fences, {
+  file = null,
+  dom,
+  parseFences: parse,
+  isCancelled,
+} = {}) {
+  if (typeof isCancelled === 'function' && isCancelled()) {
+    return { id: 'mermaid', status: 'skipped', reason: 'cancelled', diagnostics: [] };
+  }
   if (!Array.isArray(fences) || fences.length === 0) {
     return { id: 'mermaid', status: 'passed', diagnostics: [] };
   }
@@ -114,13 +123,20 @@ export async function checkMermaidFences(fences, { file = null, dom, parseFences
       diagnostics = await parse(fences, file);
     } else {
       diagnostics = await withParserDom(dom, async () => {
+        if (typeof isCancelled === 'function' && isCancelled()) return null;
         const mermaid = await loadMermaid();
         mermaid.initialize(MERMAID_CONFIG);
-        return parseFences(mermaid, fences, file);
+        const found = await parseFences(mermaid, fences, file, { isCancelled });
+        if (typeof isCancelled === 'function' && isCancelled()) return null;
+        return found;
       });
     }
   } catch (error) {
     return runtimeFailure(error);
+  }
+
+  if (diagnostics === null || (typeof isCancelled === 'function' && isCancelled())) {
+    return { id: 'mermaid', status: 'skipped', reason: 'cancelled', diagnostics: [] };
   }
 
   const sorted = sortDiagnostics(diagnostics);

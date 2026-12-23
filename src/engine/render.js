@@ -403,10 +403,10 @@ export function compileMarkdown(markdown, {
   const parserOptions = { ...marked.defaults, renderer };
   let rawHtml;
   let blocks;
+  let hasRawHtml = false;
   if (!collectBlocks) {
     rawHtml = /** @type {string} */ (marked.parser(tokens, parserOptions));
   } else {
-    let hasRawHtml = false;
     visitTokens(tokens, (token) => {
       if (token.type === 'html') hasRawHtml = true;
     });
@@ -424,12 +424,16 @@ export function compileMarkdown(markdown, {
       rawHtml = combined;
     }
   }
+  /** @type {{ rawHtml: string, diagnostics: any[], headingIds: string[], blocks?: Array<{ rawHtml: string }>, hasRawHtml?: boolean, fences?: any[] }} */
   const compiled = {
     rawHtml: /** @type {string} */ (rawHtml),
     diagnostics: sortDiagnostics(diagnostics),
     headingIds: [...renderer.generatedHeadingIds],
   };
-  if (blocks) compiled.blocks = blocks;
+  if (collectBlocks) {
+    compiled.blocks = blocks;
+    compiled.hasRawHtml = hasRawHtml;
+  }
   if (collectFences) {
     compiled.fences = collectMermaidFences(tokens, mathContext.locations, file);
   }

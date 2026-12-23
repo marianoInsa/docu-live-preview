@@ -58,10 +58,14 @@ export function parserColumn(error) {
  * @param {any} mermaid
  * @param {Array<{ text: string, location: { file?: string | null, line: number, column: number } }>} fences
  * @param {string | null} file
+ * @param {{ isCancelled?: () => boolean }} [options]
+ * @returns {Promise<import('./diagnostics.js').Diagnostic[]>}
  */
-export async function parseFences(mermaid, fences, file) {
+export async function parseFences(mermaid, fences, file, { isCancelled } = {}) {
+  /** @type {import('./diagnostics.js').Diagnostic[]} */
   const found = [];
   for (const { text, location } of fences) {
+    if (typeof isCancelled === 'function' && isCancelled()) return found;
     try {
       await mermaid.parse(text);
     } catch (error) {

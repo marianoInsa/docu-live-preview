@@ -1,3 +1,9 @@
+/**
+ * Deliberate conservative policy: raw-text elements (`script`, `style`, `textarea`, `title`)
+ * skip body scanning, whereas `<noscript>` and `<template>` bodies ARE scanned because
+ * DOMPurify unwraps `<noscript>` (preventing real `style` attribute leaks) and `<template>`
+ * is stripped by DOMPurify and GitHub.
+ */
 const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title']);
 
 function findTagEnd(html, start) {
