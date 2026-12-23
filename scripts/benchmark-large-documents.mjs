@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
-import { createLargeDocument, DOC_SIZES } from './large-doc-fixture.mjs';
+import { createLargeDocument, DOC_SIZES, DOC_VARIANTS } from './large-doc-fixture.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Map(process.argv.slice(2).map((arg) => {
@@ -20,6 +20,20 @@ const port = Number(args.get('port') || 4174);
 const withMath = args.get('no-math') !== 'true';
 const build = args.get('no-build') !== 'true';
 const jsonPath = args.get('json') ? resolve(root, args.get('json')) : null;
+const variants = args.get('all-variants') === 'true'
+    ? [...DOC_VARIANTS]
+    : (args.get('variants') || 'default')
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean);
+for (const variant of variants) {
+    if (!DOC_VARIANTS.includes(variant)) {
+        throw new Error(`Unknown variant "${variant}". Expected one of: ${DOC_VARIANTS.join(', ')}`);
+    }
+}
+if (variants.length === 0) {
+    throw new Error(`At least one variant is required. Expected one of: ${DOC_VARIANTS.join(', ')}`);
+}
 
 function runCommand(command, commandArgs, options = {}) {
     const result = spawnSync(command, commandArgs, {
@@ -53,16 +67,24 @@ async function installSampler(page) {
         const win = /** @type {any} */ (window);
         const state = {
             longTasks: [],
+            lagSamples: [],
             lagMaxMs: 0,
             lagTotalMs: 0,
             sampling: false,
             timer: null,
             lastTick: 0,
         };
+        const p95 = (values) => {
+            if (!values.length) return 0;
+            const sorted = [...values].sort((a, b) => a - b);
+            const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(0.95 * sorted.length) - 1));
+            return sorted[index];
+        };
         const tick = () => {
             if (!state.sampling) return;
             const now = performance.now();
             const gap = Math.max(0, now - state.lastTick - 10);
+            state.lagSamples.push(gap);
             if (gap > 0) {
                 state.lagMaxMs = Math.max(state.lagMaxMs, gap);
                 state.lagTotalMs += gap;
@@ -80,6 +102,7 @@ async function installSampler(page) {
         win.__bench = {
             start() {
                 state.longTasks = [];
+                state.lagSamples = [];
                 state.lagMaxMs = 0;
                 state.lagTotalMs = 0;
                 state.sampling = true;
@@ -94,8 +117,10 @@ async function installSampler(page) {
             read() {
                 return {
                     maxEventLoopLagMs: state.lagMaxMs,
+                    p95EventLoopLagMs: p95(state.lagSamples),
                     totalEventLoopLagMs: state.lagTotalMs,
                     maxLongTaskMs: state.longTasks.reduce((max, entry) => Math.max(max, entry.duration), 0),
+                    p95LongTaskMs: p95(state.longTasks.map((entry) => entry.duration)),
                     totalLongTaskMs: state.longTasks.reduce((sum, entry) => sum + entry.duration, 0),
                     longTaskCount: state.longTasks.length,
                 };
@@ -112,8 +137,8 @@ async function installSampler(page) {
     });
 }
 
-async function measureRun(browser, baseUrl, size) {
-    const { markdown, sentinel, expectedValidationStatus } = createLargeDocument(size, { inlineMath: withMath });
+async function measureRun(browser, baseUrl, size, variant = 'default') {
+    const { markdown, sentinel, expectedValidationStatus } = createLargeDocument(size, { inlineMath: withMath, variant });
     const context = await browser.newContext({
         viewport: { width: 1400, height: 900 },
         permissions: ['clipboard-read', 'clipboard-write'],
@@ -208,9 +233,10 @@ async function measureRun(browser, baseUrl, size) {
 
     await context.close();
     if (pageErrors.length > 0) {
-        throw new Error(`Page errors for ${size}: ${pageErrors.join(' | ')}`);
+        throw new Error(`Page errors for ${variant}/${size}: ${pageErrors.join(' | ')}`);
     }
     return {
+        variant,
         size,
         markdownChars: markdown.length,
         renderMs: Math.round(Math.max(0, renderElapsed)),
@@ -218,14 +244,18 @@ async function measureRun(browser, baseUrl, size) {
         totalMs: Math.round(Math.max(0, totalElapsed)),
         initial: {
             maxEventLoopLagMs: Math.round(initialSampling.maxEventLoopLagMs),
+            p95EventLoopLagMs: Math.round(initialSampling.p95EventLoopLagMs),
             maxLongTaskMs: Math.round(initialSampling.maxLongTaskMs),
+            p95LongTaskMs: Math.round(initialSampling.p95LongTaskMs),
             totalLongTaskMs: Math.round(initialSampling.totalLongTaskMs),
             longTaskCount: initialSampling.longTaskCount,
         },
         typing: {
             wallMs: Math.round(typing.wallMs),
             maxEventLoopLagMs: Math.round(typing.maxEventLoopLagMs),
+            p95EventLoopLagMs: Math.round(typing.p95EventLoopLagMs),
             maxLongTaskMs: Math.round(typing.maxLongTaskMs),
+            p95LongTaskMs: Math.round(typing.p95LongTaskMs),
             totalLongTaskMs: Math.round(typing.totalLongTaskMs),
             longTaskCount: typing.longTaskCount,
         },
@@ -233,27 +263,45 @@ async function measureRun(browser, baseUrl, size) {
 }
 
 function median(values) {
+    if (!values.length) return 0;
     const sorted = [...values].sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
+function p95(values) {
+    if (!values.length) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(0.95 * sorted.length) - 1));
+    return Math.round(sorted[index]);
+}
+
 function summarize(results) {
-    return sizes.map((size) => {
-        const rows = results.filter((row) => row.size === size);
-        const field = (path) => rows.map((row) => path.split('.').reduce((value, key) => value[key], row));
-        return {
-            size,
-            renderMs: median(field('renderMs')),
-            validationMs: median(field('validationMs')),
-            initialMaxLongTaskMs: median(field('initial.maxLongTaskMs')),
-            initialMaxEventLoopLagMs: median(field('initial.maxEventLoopLagMs')),
-            typingWallMs: median(field('typing.wallMs')),
-            typingMaxLongTaskMs: median(field('typing.maxLongTaskMs')),
-            typingMaxEventLoopLagMs: median(field('typing.maxEventLoopLagMs')),
-            typingTotalLongTaskMs: median(field('typing.totalLongTaskMs')),
-        };
-    });
+    const groups = [];
+    for (const variant of variants) {
+        for (const size of sizes) {
+            const rows = results.filter((row) => row.variant === variant && row.size === size);
+            if (!rows.length) continue;
+            const field = (path) => rows.map((row) => path.split('.').reduce((value, key) => value[key], row));
+            groups.push({
+                variant,
+                size,
+                renderMs: median(field('renderMs')),
+                validationMs: median(field('validationMs')),
+                initialMaxLongTaskMs: median(field('initial.maxLongTaskMs')),
+                p95InitialMaxLongTaskMs: p95(field('initial.maxLongTaskMs')),
+                initialMaxEventLoopLagMs: median(field('initial.maxEventLoopLagMs')),
+                p95InitialEventLoopLagMs: p95(field('initial.p95EventLoopLagMs')),
+                typingWallMs: median(field('typing.wallMs')),
+                typingMaxLongTaskMs: median(field('typing.maxLongTaskMs')),
+                p95TypingMaxLongTaskMs: p95(field('typing.maxLongTaskMs')),
+                typingMaxEventLoopLagMs: median(field('typing.maxEventLoopLagMs')),
+                p95TypingEventLoopLagMs: p95(field('typing.p95EventLoopLagMs')),
+                typingTotalLongTaskMs: median(field('typing.totalLongTaskMs')),
+            });
+        }
+    }
+    return groups;
 }
 
 if (build) {
@@ -274,11 +322,13 @@ try {
     await waitForServer(baseUrl);
     browser = await chromium.launch();
     const results = [];
-    for (const size of sizes) {
-        for (let run = 0; run < runs; run += 1) {
-            const result = await measureRun(browser, baseUrl, size);
-            results.push(result);
-            console.error(`bench size=${size} run=${run + 1} render=${result.renderMs}ms validation=${result.validationMs}ms typingMaxLongTask=${result.typing.maxLongTaskMs}ms`);
+    for (const variant of variants) {
+        for (const size of sizes) {
+            for (let run = 0; run < runs; run += 1) {
+                const result = await measureRun(browser, baseUrl, size, variant);
+                results.push(result);
+                console.error(`bench variant=${variant} size=${size} run=${run + 1} render=${result.renderMs}ms validation=${result.validationMs}ms typingMaxLongTask=${result.typing.maxLongTaskMs}ms`);
+            }
         }
     }
     const report = {
@@ -288,6 +338,7 @@ try {
             platform: process.platform,
             browser: browser.version(),
             hasInlineMath: withMath,
+            variants,
             runs,
         },
         results,
