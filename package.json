@@ -8,6 +8,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
+    "bench:large-docs": "node scripts/benchmark-large-documents.mjs",
     "lint:js": "eslint .",
     "lint:css": "stylelint \"public/css/*.css\"",
     "lint:md": "markdownlint-cli2 \"**/*.md\"",

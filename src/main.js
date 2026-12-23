@@ -5,7 +5,18 @@ import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
 import { createMarkdownEngine } from './engine/index.js';
-import { withMermaidLock } from './engine/mermaid.js';
+import { createBrowserDomAdapter } from './engine/dom.js';
+import { compileMarkdown, sanitizeCompiledHtml } from './engine/render.js';
+import { getUncheckedFeatures } from './engine/platform.js';
+import { checkMermaidFences, withMermaidLock } from './engine/mermaid.js';
+import { composeValidation } from './engine/validation.js';
+import {
+    applyPreviewBlocks,
+    createPreviewBlockNodes,
+    readPreviewBlockMap,
+    reconcilePreviewBlocks,
+} from './preview-dom.js';
+import { blockCacheKey, createLatestWorkerTask } from './preview-runtime.js';
 import {
     getDocumentTitle,
     sanitizeFilename,
@@ -31,8 +42,12 @@ const CONFIRM_RESET_MESSAGE = 'Are you sure you want to reset? Your changes will
 const CONFIRM_CLEAR_MESSAGE = 'Are you sure you want to clear this document? Your changes will be lost.';
 const CONFIRM_DELETE_MESSAGE = 'Delete this document?';
 const LINT_DELAY_MS = 200;
-const LINT_MAX_CHARS = 100000; // shortcut: skip lint above 100k chars to avoid blocking UI; move to a worker if needed
+const LINT_MAX_CHARS = 100000; // shortcut: oversized documents stay explicitly incomplete until the lint budget changes
 const MERMAID_DELAY_MS = 150;
+const BLOCK_SLICE_MS = 8;
+const BLOCK_CACHE_LIMIT = 5000;
+const SYNC_RENDER_MAX_CHARS = 2000;
+const LONG_PREVIEW_CHARS = 20000;
 
 // default template
 const defaultInput = `# Markdown syntax guide
@@ -134,12 +149,23 @@ const init = () => {
     let isScrolling = false;
     let scrollGuardRaf = null;
     let scrollGuardTimer = null;
+    let headingScrollToken = 0;
+    let headingScrollRaf = null;
     let mermaidRenderTimer = null;
     let mermaidRenderVersion = 0;
     let lintTimer = null;
-    let validationVersion = 0;
+    let renderTimer = null;
+    let revision = 0;
+    let currentState = null;
+    let lastCompileMs = 0;
+    let workersEnabled = typeof Worker !== 'undefined';
+    let compileTask = null;
+    let lintTask = null;
+    const blockCache = new Map();
     let exportInProgress = false;
-    const engine = createMarkdownEngine();
+    const engineAdapter = createBrowserDomAdapter();
+    const engine = createMarkdownEngine({ dom: engineAdapter });
+    const createEngineWorker = () => new Worker(new URL('./engine/worker.js', import.meta.url), { type: 'module' });
 
     const normalizeBoolean = (value, fallback = false) => {
         if (value === true || value === 'true' || value === 1 || value === '1') return true;
@@ -297,8 +323,7 @@ const init = () => {
             if (value !== defaultInput) {
                 hasEdited = true;
             }
-            renderPreview(value);
-            scheduleValidation(value);
+            updatePreviewAndValidation(value);
             if (currentDocId) {
                 const saved = docStore.save(currentDocId, value);
                 updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
@@ -360,9 +385,14 @@ const init = () => {
         if (straySvg && straySvg.parentNode === document.body) straySvg.remove();
     };
 
-    const renderMermaidDiagramsNow = async (theme = getMermaidTheme()) => {
+    const renderMermaidDiagramsNow = async (theme = getMermaidTheme(), { force = false } = {}) => {
         const outputElement = document.querySelector('#output');
         if (!outputElement) {
+            return;
+        }
+        const pendingElements = () => /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')))
+            .filter((element) => force || element.dataset.mermaidRenderedTheme !== theme);
+        if (pendingElements().length === 0) {
             return;
         }
 
@@ -373,10 +403,13 @@ const init = () => {
             }
             configureMermaid(theme);
 
-            const elements = /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')));
+            const elements = pendingElements();
             for (const [index, element] of elements.entries()) {
                 if (version !== mermaidRenderVersion) {
                     return;
+                }
+                if (!element.isConnected) {
+                    continue;
                 }
 
                 const source = element.dataset.mermaidSource || element.textContent;
@@ -390,12 +423,14 @@ const init = () => {
                         return;
                     }
                     element.innerHTML = svg;
+                    element.dataset.mermaidRenderedTheme = theme;
                     if (typeof bindFunctions === 'function') {
                         bindFunctions(element);
                     }
                 } catch (error) {
                     if (version === mermaidRenderVersion) {
                         showMermaidError(element, error);
+                        element.dataset.mermaidRenderedTheme = theme;
                     }
                 } finally {
                     cleanupMermaidStray(renderId);
@@ -419,15 +454,27 @@ const init = () => {
             clearTimeout(mermaidRenderTimer);
             mermaidRenderTimer = null;
         }
-        return renderMermaidDiagramsNow(theme);
+        return renderMermaidDiagramsNow(theme, { force: true });
     };
 
     // ----- preview rendering -----
 
-    const enhancePreview = () => {
+    const collectPreviewPreBlocks = (nodes) => {
+        const blocks = [];
+        for (const node of nodes) {
+            if (!node || node.nodeType !== 1) continue;
+            if (node.matches && node.matches('pre')) blocks.push(node);
+            if (node.querySelectorAll) blocks.push(...node.querySelectorAll('pre'));
+        }
+        return blocks;
+    };
+
+    const enhancePreview = (nodes = null) => {
         const output = document.querySelector('#output');
         if (!output) return;
-        const preBlocks = Array.from(output.querySelectorAll('pre'));
+        const preBlocks = nodes
+            ? collectPreviewPreBlocks(nodes)
+            : Array.from(output.querySelectorAll('pre'));
         for (const pre of preBlocks) {
             if (pre.classList.contains('mermaid')) continue;
             if (pre.querySelector('.code-copy-button')) continue;
@@ -452,12 +499,132 @@ const init = () => {
         }
     };
 
-    const renderPreview = (value) => {
+    const applyPreviewHtml = (html) => {
         const output = document.querySelector('#output');
         if (!output) return;
-        output.innerHTML = engine.render(value, { platform: githubMode ? 'github' : 'docu' }).html;
-        enhancePreview();
+        const { changed } = reconcilePreviewBlocks(output, html);
+        if (changed.length > 0) enhancePreview(changed);
         scheduleMermaidRender();
+        if (pendingHeading) {
+            const headingId = pendingHeading;
+            pendingHeading = null;
+            requestAnimationFrame(() => scrollToHeading(headingId, 'auto'));
+        }
+    };
+
+    const getCachedBlock = (rawHtml) => {
+        if (!blockCache.has(rawHtml)) return null;
+        const sanitized = blockCache.get(rawHtml);
+        blockCache.delete(rawHtml);
+        blockCache.set(rawHtml, sanitized);
+        return sanitized;
+    };
+
+    const cacheBlock = (rawHtml, sanitized) => {
+        if (blockCache.has(rawHtml)) blockCache.delete(rawHtml);
+        blockCache.set(rawHtml, sanitized);
+        if (blockCache.size > BLOCK_CACHE_LIMIT) {
+            blockCache.delete(blockCache.keys().next().value);
+        }
+    };
+
+    const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    const resolveCompiledBlock = (block, headingIds, oldByKey, occurrences, doc) => {
+        const cacheKey = blockCacheKey(block.rawHtml, headingIds);
+        let sanitized = getCachedBlock(cacheKey);
+        if (sanitized === null) {
+            sanitized = sanitizeCompiledHtml(
+                { rawHtml: block.rawHtml, headingIds },
+                { adapter: engineAdapter },
+            );
+            cacheBlock(cacheKey, sanitized);
+        }
+        const occurrence = occurrences.get(sanitized) || 0;
+        occurrences.set(sanitized, occurrence + 1);
+        const key = `${sanitized}\u0000${occurrence}`;
+        const existing = oldByKey.get(key);
+        if (existing) {
+            oldByKey.delete(key);
+            return { entry: { key, nodes: existing }, changed: [] };
+        }
+        const nodes = createPreviewBlockNodes(sanitized, key, { document: doc });
+        return { entry: { key, nodes }, changed: nodes };
+    };
+
+    const finalizeBlockPreview = (output, desired, changedNodes, isLongPreview) => {
+        output.classList.toggle('long-preview', isLongPreview);
+        applyPreviewBlocks(output, desired);
+        if (changedNodes.length > 0) enhancePreview(changedNodes);
+        scheduleMermaidRender();
+        if (pendingHeading) {
+            const headingId = pendingHeading;
+            pendingHeading = null;
+            requestAnimationFrame(() => scrollToHeading(headingId, 'auto'));
+        }
+    };
+
+    const applyPerBlockPreview = (output, compiled, { isLongPreview }) => {
+        if (!output) return;
+        if (compiled.hasRawHtml) {
+            const sanitized = sanitizeCompiledHtml(compiled, { adapter: engineAdapter });
+            output.classList.toggle('long-preview', isLongPreview);
+            applyPreviewHtml(sanitized);
+            return;
+        }
+        const rawBlocks = Array.isArray(compiled.blocks) && compiled.blocks.length > 0
+            ? compiled.blocks
+            : [{ rawHtml: compiled.rawHtml }];
+        const oldByKey = readPreviewBlockMap(output);
+        const occurrences = new Map();
+        const desired = [];
+        const changedNodes = [];
+        const doc = output.ownerDocument;
+        for (const block of rawBlocks) {
+            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc);
+            desired.push(entry);
+            if (changed.length > 0) changedNodes.push(...changed);
+        }
+        finalizeBlockPreview(output, desired, changedNodes, isLongPreview);
+    };
+
+    const prepareCompiledBlocks = async (state, compiled) => {
+        const output = document.querySelector('#output');
+        if (!output) return false;
+        const isLongPreview = state.text.length > LONG_PREVIEW_CHARS;
+        if (compiled.hasRawHtml) {
+            if (state !== currentState || state.previewCancelled) return false;
+            const sanitized = sanitizeCompiledHtml(compiled, { adapter: engineAdapter });
+            output.classList.toggle('long-preview', isLongPreview);
+            applyPreviewHtml(sanitized);
+            state.previewApplied = true;
+            return true;
+        }
+        const rawBlocks = Array.isArray(compiled.blocks) && compiled.blocks.length > 0
+            ? compiled.blocks
+            : [{ rawHtml: compiled.rawHtml }];
+        const oldByKey = readPreviewBlockMap(output);
+        const occurrences = new Map();
+        const desired = [];
+        const changedNodes = [];
+        const doc = output.ownerDocument;
+        let sliceStart = performance.now();
+
+        for (const block of rawBlocks) {
+            if (state !== currentState || state.previewCancelled) return false;
+            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc);
+            desired.push(entry);
+            if (changed.length > 0) changedNodes.push(...changed);
+            if (performance.now() - sliceStart >= BLOCK_SLICE_MS) {
+                await yieldToMain();
+                sliceStart = performance.now();
+            }
+        }
+
+        if (state !== currentState || state.previewCancelled) return false;
+        finalizeBlockPreview(output, desired, changedNodes, isLongPreview);
+        state.previewApplied = true;
+        return true;
     };
 
     // ----- validation -----
@@ -521,20 +688,7 @@ const init = () => {
         updateValidationStatus({ severity: 'clean', text: '' });
     };
 
-    const runValidation = async (text, version) => {
-        let result;
-        let error;
-        let failed = false;
-        try {
-            result = await engine.validate(text, {
-                maxLength: LINT_MAX_CHARS,
-                platform: githubMode ? 'github' : 'docu'
-            });
-        } catch (caught) {
-            failed = true;
-            error = caught;
-        }
-        if (version !== validationVersion) return;
+    const applyValidationResult = (result, error, failed = false) => {
         try {
             if (failed) {
                 setValidationMarkers([]);
@@ -549,35 +703,242 @@ const init = () => {
         }
     };
 
-    const scheduleValidation = (value) => {
-        if (lintTimer) {
-            clearTimeout(lintTimer);
-            lintTimer = null;
+    const isCancelledError = (error) => Boolean(error) && error.code === 'WORKER_CANCELLED';
+
+    const skippedLintCheck = (length) => ({
+        id: 'markdownlint',
+        status: 'skipped',
+        reason: 'size-limit',
+        details: { length, maxLength: LINT_MAX_CHARS },
+        diagnostics: [],
+    });
+
+    const renderSyncPreview = (state) => {
+        if (state.syncPreviewAttempted || state.previewApplied) return;
+        state.syncPreviewAttempted = true;
+        try {
+            const compiled = compileMarkdown(state.text, {
+                platform: state.platform,
+                collectBlocks: true,
+            });
+            if (state !== currentState) return;
+            const output = document.querySelector('#output');
+            if (output) {
+                applyPerBlockPreview(output, compiled, {
+                    isLongPreview: state.text.length > LONG_PREVIEW_CHARS,
+                });
+            }
+            state.previewApplied = true;
+        } catch {
+            // Keep the previous preview if the synchronous fallback also fails.
         }
-        const text = typeof value === 'string' ? value : '';
-        const version = ++validationVersion;
-        if (text.length <= LINT_MAX_CHARS && text.trim() === '') {
-            clearValidationUi();
-            return;
-        }
-        lintTimer = setTimeout(() => {
-            lintTimer = null;
-            runValidation(text, version);
-        }, LINT_DELAY_MS);
     };
 
-    const validateNow = (value) => {
+    const runSyncValidation = async (state) => {
+        if (state.syncValidationStarted || state.validationApplied) return;
+        state.syncValidationStarted = true;
+        let result;
+        let error;
+        let failed = false;
+        try {
+            result = await engine.validate(state.text, {
+                maxLength: LINT_MAX_CHARS,
+                platform: state.platform,
+            });
+        } catch (caught) {
+            failed = true;
+            error = caught;
+        }
+        if (state !== currentState) return;
+        applyValidationResult(result, error, failed);
+        state.validationApplied = true;
+    };
+
+    const startMermaidValidation = (state) => {
+        if (state.mermaidStarted || !state.compiled) return;
+        state.mermaidStarted = true;
+        const fences = Array.isArray(state.compiled.fences) ? state.compiled.fences : [];
+        checkMermaidFences(fences, {
+            file: null,
+            isCancelled: () => state !== currentState,
+        }).then((check) => {
+            if (state !== currentState) return;
+            state.mermaid = check;
+            maybeCompleteWorkerValidation(state);
+        }).catch((error) => {
+            if (state !== currentState) return;
+            state.mermaid = {
+                id: 'mermaid',
+                status: 'failed',
+                diagnostics: [],
+                error: {
+                    code: 'MERMAID_RUNTIME_ERROR',
+                    message: error && typeof error.message === 'string' ? error.message : String(error),
+                },
+            };
+            maybeCompleteWorkerValidation(state);
+        });
+    };
+
+    const maybeCompleteWorkerValidation = (state) => {
+        if (state !== currentState || !state.validationRequested || state.validationApplied) return;
+        if (!state.lint || !state.compiled || !state.mermaid) return;
+        state.validationApplied = true;
+        const result = composeValidation({
+            lintCheck: state.lint,
+            compileResult: state.compiled,
+            mermaidCheck: state.mermaid,
+            uncheckedFeatures: getUncheckedFeatures(state.platform),
+        });
+        applyValidationResult(result, null, false);
+    };
+
+    const requestWorkerValidation = (state) => {
+        if (state !== currentState || state.validationRequested) return;
+        state.validationRequested = true;
+        if (state.text.length > LINT_MAX_CHARS) {
+            state.lint = skippedLintCheck(state.text.length);
+        } else {
+            state.lintRequested = true;
+            if (!lintTask) lintTask = createLatestWorkerTask(createEngineWorker);
+            lintTask.run({
+                type: 'lint',
+                markdown: state.text,
+                options: { maxLength: LINT_MAX_CHARS },
+            }).then((check) => {
+                if (state !== currentState) return;
+                state.lint = check;
+                maybeCompleteWorkerValidation(state);
+            }).catch((error) => {
+                if (isCancelledError(error) || state !== currentState) return;
+                fallbackToSync(state);
+            });
+        }
+        if (state.compiled) {
+            startMermaidValidation(state);
+            maybeCompleteWorkerValidation(state);
+        }
+    };
+
+    const fallbackToSync = (state) => {
+        workersEnabled = false;
+        if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+        }
+        if (compileTask) {
+            compileTask.dispose();
+            compileTask = null;
+        }
+        if (lintTask) {
+            lintTask.dispose();
+            lintTask = null;
+        }
+        if (state !== currentState) return;
+        state.previewCancelled = true;
+        if (!state.previewApplied && !state.syncPreviewAttempted) renderSyncPreview(state);
+        if (state.validationRequested && !state.syncValidationStarted && !state.validationApplied) {
+            if (lintTimer) {
+                clearTimeout(lintTimer);
+                lintTimer = null;
+            }
+            runSyncValidation(state);
+        }
+    };
+
+    const runWorkerCompile = (state) => {
+        if (!compileTask) compileTask = createLatestWorkerTask(createEngineWorker);
+        const started = performance.now();
+        compileTask.run({
+            type: 'compile',
+            markdown: state.text,
+            options: { platform: state.platform },
+        }).then((compiled) => {
+            if (state !== currentState) return;
+            lastCompileMs = Math.min(5000, performance.now() - started);
+            state.compiled = compiled;
+            if (state.validationRequested) {
+                startMermaidValidation(state);
+                maybeCompleteWorkerValidation(state);
+            }
+            prepareCompiledBlocks(state, compiled).catch(() => {
+                if (state !== currentState || state.previewCancelled) return;
+                fallbackToSync(state);
+            });
+        }).catch((error) => {
+            if (isCancelledError(error) || state !== currentState) return;
+            fallbackToSync(state);
+        });
+    };
+
+    const handleContentChange = (value, { immediateValidation = false } = {}) => {
+        cancelHeadingScroll();
+        compileTask?.cancel();
+        lintTask?.cancel();
+        if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+        }
         if (lintTimer) {
             clearTimeout(lintTimer);
             lintTimer = null;
         }
         const text = typeof value === 'string' ? value : '';
-        const version = ++validationVersion;
-        if (text.length <= LINT_MAX_CHARS && text.trim() === '') {
-            clearValidationUi();
+        const state = {
+            revision: ++revision,
+            text,
+            platform: githubMode ? 'github' : 'docu',
+            compiled: null,
+            lint: null,
+            lintRequested: false,
+            validationRequested: false,
+            validationApplied: false,
+            syncValidationStarted: false,
+            mermaidStarted: false,
+            mermaid: null,
+            previewApplied: false,
+            syncPreviewAttempted: false,
+            previewCancelled: false,
+        };
+        currentState = state;
+        const isEmpty = text.length <= LINT_MAX_CHARS && text.trim() === '';
+
+        if (workersEnabled && text.length > SYNC_RENDER_MAX_CHARS) {
+            const delay = Math.min(400, Math.max(16, Math.round(lastCompileMs / 2)));
+            renderTimer = setTimeout(() => {
+                renderTimer = null;
+                if (state === currentState) runWorkerCompile(state);
+            }, delay);
+            if (isEmpty) {
+                clearValidationUi();
+            } else if (immediateValidation) {
+                requestWorkerValidation(state);
+            } else {
+                lintTimer = setTimeout(() => {
+                    lintTimer = null;
+                    if (state !== currentState) return;
+                    if (workersEnabled) requestWorkerValidation(state);
+                    else runSyncValidation(state);
+                }, LINT_DELAY_MS);
+            }
             return;
         }
-        runValidation(text, version);
+
+        renderSyncPreview(state);
+        if (isEmpty) {
+            clearValidationUi();
+        } else if (immediateValidation) {
+            runSyncValidation(state);
+        } else {
+            lintTimer = setTimeout(() => {
+                lintTimer = null;
+                if (state === currentState) runSyncValidation(state);
+            }, LINT_DELAY_MS);
+        }
+    };
+
+    const updatePreviewAndValidation = (value, options = {}) => {
+        handleContentChange(value, options);
     };
 
     // ----- scroll sync + headings -----
@@ -605,19 +966,61 @@ const init = () => {
         return null;
     };
 
+    const cancelHeadingScroll = () => {
+        headingScrollToken += 1;
+        if (headingScrollRaf) {
+            cancelAnimationFrame(headingScrollRaf);
+            headingScrollRaf = null;
+        }
+    };
+
     /** @param {string} id @param {ScrollBehavior} [behavior] */
     const scrollToHeading = (id, behavior = 'smooth') => {
+        cancelHeadingScroll();
         const preview = document.querySelector('#preview');
+        const output = document.querySelector('#output');
         const target = findOutputElementById(id);
         if (!preview || !target) return false;
-        const previewRect = preview.getBoundingClientRect();
-        const targetRect = target.getBoundingClientRect();
-        const top = preview.scrollTop + (targetRect.top - previewRect.top) - 8;
-        preview.scrollTo({ top: Math.max(0, top), behavior });
+        if (!output || !output.classList.contains('long-preview')) {
+            const previewRect = preview.getBoundingClientRect();
+            const targetRect = target.getBoundingClientRect();
+            const top = preview.scrollTop + (targetRect.top - previewRect.top) - 8;
+            preview.scrollTo({ top: Math.max(0, top), behavior });
+            return true;
+        }
+        target.scrollIntoView({ block: 'start', behavior: 'auto' });
+        const initialDelta = target.getBoundingClientRect().top - preview.getBoundingClientRect().top - 8;
+        preview.scrollTop = Math.max(0, preview.scrollTop + initialDelta);
+        const token = headingScrollToken;
+        let frames = 0;
+        let stableFrames = 0;
+        const settle = () => {
+            headingScrollRaf = null;
+            if (token !== headingScrollToken || !target.isConnected) return;
+            frames += 1;
+            const delta = target.getBoundingClientRect().top - preview.getBoundingClientRect().top - 8;
+            if (Math.abs(delta) <= 2) {
+                stableFrames += 1;
+                if (stableFrames >= 2 || frames >= 12) return;
+                headingScrollRaf = requestAnimationFrame(settle);
+                return;
+            }
+            stableFrames = 0;
+            const maxTop = Math.max(0, preview.scrollHeight - preview.clientHeight);
+            const nextTop = Math.min(maxTop, Math.max(0, preview.scrollTop + delta));
+            if (Math.abs(nextTop - preview.scrollTop) >= 1) {
+                preview.scrollTop = nextTop;
+            }
+            if (frames < 12) {
+                headingScrollRaf = requestAnimationFrame(settle);
+            }
+        };
+        headingScrollRaf = requestAnimationFrame(settle);
         return true;
     };
 
     const scrollBothTop = () => {
+        cancelHeadingScroll();
         const preview = document.querySelector('#preview');
         if (preview) preview.scrollTop = 0;
         if (editor) {
@@ -742,17 +1145,11 @@ const init = () => {
         docStore.setActiveId(doc.id);
         const content = typeof doc.content === 'string' ? doc.content : '';
         presetValue(content);
-        renderPreview(content);
         renderTabs();
-        validateNow(content);
+        updatePreviewAndValidation(content, { immediateValidation: true });
         if (updateHash) replaceUrlHash(encodeDocHash(doc.id));
         scrollBothTop();
         hasEdited = false;
-        if (pendingHeading) {
-            const headingId = pendingHeading;
-            pendingHeading = null;
-            requestAnimationFrame(() => scrollToHeading(headingId, 'auto'));
-        }
     };
 
     const deleteDocument = (documentId) => {
@@ -787,8 +1184,7 @@ const init = () => {
         } catch {
             if (editor) {
                 presetValue(content);
-                renderPreview(content);
-                scheduleValidation(content);
+                updatePreviewAndValidation(content);
                 if (currentDocId) {
                     const saved = docStore.save(currentDocId, content);
                     updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(content));
@@ -802,7 +1198,7 @@ const init = () => {
     const setContentForCurrentDoc = (value) => {
         if (!editor) return;
         presetValue(value);
-        renderPreview(value);
+        updatePreviewAndValidation(value, { immediateValidation: true });
         if (currentDocId) {
             const saved = docStore.save(currentDocId, value);
             updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
@@ -810,7 +1206,6 @@ const init = () => {
             activeShareHash = null;
             replaceUrlHash(encodeDocHash(currentDocId));
         }
-        validateNow(value);
         scrollBothTop();
         hasEdited = false;
     };
@@ -969,8 +1364,7 @@ const init = () => {
             saveSetting(STORAGE_KEYS.github, githubMode);
             if (editor) {
                 const value = editor.getValue();
-                renderPreview(value);
-                scheduleValidation(value);
+                updatePreviewAndValidation(value);
             }
         });
     };
@@ -1315,9 +1709,11 @@ const init = () => {
         const output = document.querySelector('#output');
         if (!output) throw new Error('Missing preview');
         output.querySelectorAll('.code-copy-button').forEach((button) => button.remove());
+        output.classList.add('exporting');
         try {
             return await task(output);
         } finally {
+            output.classList.remove('exporting');
             enhancePreview();
         }
     };

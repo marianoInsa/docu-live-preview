@@ -4,6 +4,7 @@ import {
 } from './mermaid-syntax.js';
 import { mapTokenLocations } from './positions.js';
 import { lexMarkdown } from './render.js';
+import { collectMermaidFences } from './mermaid-fences.js';
 
 let mermaidLoader;
 
@@ -92,25 +93,58 @@ async function withParserDom(dom, callback) {
   });
 }
 
-function isMermaidFence(token) {
-  if (token.type !== 'code') return false;
-  const firstLangWord = String(token.lang || '').trim().split(/\s+/)[0].toLowerCase();
-  return firstLangWord === 'mermaid';
-}
-
-function visitTokens(tokens, visit) {
-  for (const token of tokens || []) {
-    if (!token || typeof token !== 'object') continue;
-    visit(token);
-    if (Array.isArray(token.tokens)) visitTokens(token.tokens, visit);
-    if (Array.isArray(token.items)) visitTokens(token.items, visit);
-    if (Array.isArray(token.header)) visitTokens(token.header, visit);
-    if (Array.isArray(token.rows)) {
-      for (const row of token.rows) {
-        if (Array.isArray(row)) visitTokens(row, visit);
-      }
-    }
+/**
+ * Validates already-collected Mermaid fences and maps parser offsets to their locations.
+ * @param {Array<{ text: string, location: any }>} fences
+ * @param {{
+ *   file?: string | null,
+ *   dom?: any,
+ *   parseFences?: (fences: Array<{ text: string, location: any }>, file: string | null) => Promise<any[]>,
+ *   isCancelled?: () => boolean,
+ * }} [options]
+ * @returns {Promise<import('./diagnostics.js').CheckResult>}
+ */
+export async function checkMermaidFences(fences, {
+  file = null,
+  dom,
+  parseFences: parse,
+  isCancelled,
+} = {}) {
+  if (typeof isCancelled === 'function' && isCancelled()) {
+    return { id: 'mermaid', status: 'skipped', reason: 'cancelled', diagnostics: [] };
   }
+  if (!Array.isArray(fences) || fences.length === 0) {
+    return { id: 'mermaid', status: 'passed', diagnostics: [] };
+  }
+
+  let diagnostics;
+  try {
+    if (typeof parse === 'function') {
+      diagnostics = await parse(fences, file);
+    } else {
+      diagnostics = await withParserDom(dom, async () => {
+        if (typeof isCancelled === 'function' && isCancelled()) return null;
+        const mermaid = await loadMermaid();
+        mermaid.initialize(MERMAID_CONFIG);
+        const found = await parseFences(mermaid, fences, file, { isCancelled });
+        if (typeof isCancelled === 'function' && isCancelled()) return null;
+        return found;
+      });
+    }
+  } catch (error) {
+    return runtimeFailure(error);
+  }
+
+  if (diagnostics === null || (typeof isCancelled === 'function' && isCancelled())) {
+    return { id: 'mermaid', status: 'skipped', reason: 'cancelled', diagnostics: [] };
+  }
+
+  const sorted = sortDiagnostics(diagnostics);
+  return {
+    id: 'mermaid',
+    status: sorted.length > 0 ? 'findings' : 'passed',
+    diagnostics: sorted,
+  };
 }
 
 /**
@@ -126,49 +160,14 @@ export async function checkMermaid(markdown, { file = null, dom, parseFences: pa
   let fences;
   try {
     const { tokens } = lexMarkdown(markdown, { file, mapLocations: false });
-    fences = [];
-    visitTokens(tokens, (token) => {
-      if (isMermaidFence(token)) fences.push(token);
-    });
+    fences = collectMermaidFences(tokens, null, file);
     if (fences.length > 0) {
       const locations = mapTokenLocations(tokens, markdown, file);
-      fences = fences.map((token) => ({
-        token,
-        location: locations.get(token) || { file, line: 1, column: 1 },
-      }));
+      fences = collectMermaidFences(tokens, locations, file);
     }
   } catch (error) {
     return runtimeFailure(error);
   }
 
-  if (fences.length === 0) {
-    return { id: 'mermaid', status: 'passed', diagnostics: [] };
-  }
-
-  const parserFences = fences.map(({ token, location }) => ({
-    text: token.text,
-    location,
-  }));
-
-  let diagnostics;
-  try {
-    if (typeof parse === 'function') {
-      diagnostics = await parse(parserFences, file);
-    } else {
-      diagnostics = await withParserDom(dom, async () => {
-        const mermaid = await loadMermaid();
-        mermaid.initialize(MERMAID_CONFIG);
-        return parseFences(mermaid, parserFences, file);
-      });
-    }
-  } catch (error) {
-    return runtimeFailure(error);
-  }
-
-  const sorted = sortDiagnostics(diagnostics);
-  return {
-    id: 'mermaid',
-    status: sorted.length > 0 ? 'findings' : 'passed',
-    diagnostics: sorted,
-  };
+  return checkMermaidFences(fences, { file, dom, parseFences: parse });
 }
