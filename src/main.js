@@ -6,7 +6,8 @@ import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state
 import { createDocumentStore } from './documents.js';
 import { createMarkdownEngine } from './engine/index.js';
 import { createBrowserDomAdapter } from './engine/dom.js';
-import { sanitizeCompiledHtml } from './engine/render.js';
+import { compileMarkdown, sanitizeCompiledHtml } from './engine/render.js';
+import { getUncheckedFeatures } from './engine/platform.js';
 import { checkMermaidFences, withMermaidLock } from './engine/mermaid.js';
 import { composeValidation } from './engine/validation.js';
 import {
@@ -148,6 +149,8 @@ const init = () => {
     let isScrolling = false;
     let scrollGuardRaf = null;
     let scrollGuardTimer = null;
+    let headingScrollToken = 0;
+    let headingScrollRaf = null;
     let mermaidRenderTimer = null;
     let mermaidRenderVersion = 0;
     let lintTimer = null;
@@ -527,9 +530,76 @@ const init = () => {
 
     const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+    const resolveCompiledBlock = (block, headingIds, oldByKey, occurrences, doc) => {
+        const cacheKey = blockCacheKey(block.rawHtml, headingIds);
+        let sanitized = getCachedBlock(cacheKey);
+        if (sanitized === null) {
+            sanitized = sanitizeCompiledHtml(
+                { rawHtml: block.rawHtml, headingIds },
+                { adapter: engineAdapter },
+            );
+            cacheBlock(cacheKey, sanitized);
+        }
+        const occurrence = occurrences.get(sanitized) || 0;
+        occurrences.set(sanitized, occurrence + 1);
+        const key = `${sanitized}\u0000${occurrence}`;
+        const existing = oldByKey.get(key);
+        if (existing) {
+            oldByKey.delete(key);
+            return { entry: { key, nodes: existing }, changed: [] };
+        }
+        const nodes = createPreviewBlockNodes(sanitized, key, { document: doc });
+        return { entry: { key, nodes }, changed: nodes };
+    };
+
+    const finalizeBlockPreview = (output, desired, changedNodes, isLongPreview) => {
+        output.classList.toggle('long-preview', isLongPreview);
+        applyPreviewBlocks(output, desired);
+        if (changedNodes.length > 0) enhancePreview(changedNodes);
+        scheduleMermaidRender();
+        if (pendingHeading) {
+            const headingId = pendingHeading;
+            pendingHeading = null;
+            requestAnimationFrame(() => scrollToHeading(headingId, 'auto'));
+        }
+    };
+
+    const applyPerBlockPreview = (output, compiled, { isLongPreview }) => {
+        if (!output) return;
+        if (compiled.hasRawHtml) {
+            const sanitized = sanitizeCompiledHtml(compiled, { adapter: engineAdapter });
+            output.classList.toggle('long-preview', isLongPreview);
+            applyPreviewHtml(sanitized);
+            return;
+        }
+        const rawBlocks = Array.isArray(compiled.blocks) && compiled.blocks.length > 0
+            ? compiled.blocks
+            : [{ rawHtml: compiled.rawHtml }];
+        const oldByKey = readPreviewBlockMap(output);
+        const occurrences = new Map();
+        const desired = [];
+        const changedNodes = [];
+        const doc = output.ownerDocument;
+        for (const block of rawBlocks) {
+            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc);
+            desired.push(entry);
+            if (changed.length > 0) changedNodes.push(...changed);
+        }
+        finalizeBlockPreview(output, desired, changedNodes, isLongPreview);
+    };
+
     const prepareCompiledBlocks = async (state, compiled) => {
         const output = document.querySelector('#output');
         if (!output) return false;
+        const isLongPreview = state.text.length > LONG_PREVIEW_CHARS;
+        if (compiled.hasRawHtml) {
+            if (state !== currentState || state.previewCancelled) return false;
+            const sanitized = sanitizeCompiledHtml(compiled, { adapter: engineAdapter });
+            output.classList.toggle('long-preview', isLongPreview);
+            applyPreviewHtml(sanitized);
+            state.previewApplied = true;
+            return true;
+        }
         const rawBlocks = Array.isArray(compiled.blocks) && compiled.blocks.length > 0
             ? compiled.blocks
             : [{ rawHtml: compiled.rawHtml }];
@@ -542,27 +612,9 @@ const init = () => {
 
         for (const block of rawBlocks) {
             if (state !== currentState || state.previewCancelled) return false;
-            const cacheKey = blockCacheKey(block.rawHtml, compiled.headingIds);
-            let sanitized = getCachedBlock(cacheKey);
-            if (sanitized === null) {
-                sanitized = sanitizeCompiledHtml(
-                    { rawHtml: block.rawHtml, headingIds: compiled.headingIds },
-                    { adapter: engineAdapter },
-                );
-                cacheBlock(cacheKey, sanitized);
-            }
-            const occurrence = occurrences.get(sanitized) || 0;
-            occurrences.set(sanitized, occurrence + 1);
-            const key = `${sanitized}\u0000${occurrence}`;
-            const existing = oldByKey.get(key);
-            if (existing) {
-                oldByKey.delete(key);
-                desired.push({ key, nodes: existing });
-            } else {
-                const nodes = createPreviewBlockNodes(sanitized, key, { document: doc });
-                desired.push({ key, nodes });
-                changedNodes.push(...nodes);
-            }
+            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc);
+            desired.push(entry);
+            if (changed.length > 0) changedNodes.push(...changed);
             if (performance.now() - sliceStart >= BLOCK_SLICE_MS) {
                 await yieldToMain();
                 sliceStart = performance.now();
@@ -570,16 +622,8 @@ const init = () => {
         }
 
         if (state !== currentState || state.previewCancelled) return false;
-        output.classList.toggle('long-preview', state.text.length > LONG_PREVIEW_CHARS);
-        applyPreviewBlocks(output, desired);
+        finalizeBlockPreview(output, desired, changedNodes, isLongPreview);
         state.previewApplied = true;
-        if (changedNodes.length > 0) enhancePreview(changedNodes);
-        scheduleMermaidRender();
-        if (pendingHeading) {
-            const headingId = pendingHeading;
-            pendingHeading = null;
-            requestAnimationFrame(() => scrollToHeading(headingId, 'auto'));
-        }
         return true;
     };
 
@@ -670,19 +714,29 @@ const init = () => {
     });
 
     const renderSyncPreview = (state) => {
+        if (state.syncPreviewAttempted || state.previewApplied) return;
+        state.syncPreviewAttempted = true;
         try {
-            const rendered = engine.render(state.text, { platform: state.platform });
+            const compiled = compileMarkdown(state.text, {
+                platform: state.platform,
+                collectBlocks: true,
+            });
             if (state !== currentState) return;
             const output = document.querySelector('#output');
-            if (output) output.classList.toggle('long-preview', state.text.length > LONG_PREVIEW_CHARS);
+            if (output) {
+                applyPerBlockPreview(output, compiled, {
+                    isLongPreview: state.text.length > LONG_PREVIEW_CHARS,
+                });
+            }
             state.previewApplied = true;
-            applyPreviewHtml(rendered.html);
         } catch {
             // Keep the previous preview if the synchronous fallback also fails.
         }
     };
 
     const runSyncValidation = async (state) => {
+        if (state.syncValidationStarted || state.validationApplied) return;
+        state.syncValidationStarted = true;
         let result;
         let error;
         let failed = false;
@@ -697,13 +751,17 @@ const init = () => {
         }
         if (state !== currentState) return;
         applyValidationResult(result, error, failed);
+        state.validationApplied = true;
     };
 
     const startMermaidValidation = (state) => {
         if (state.mermaidStarted || !state.compiled) return;
         state.mermaidStarted = true;
         const fences = Array.isArray(state.compiled.fences) ? state.compiled.fences : [];
-        checkMermaidFences(fences, { file: null }).then((check) => {
+        checkMermaidFences(fences, {
+            file: null,
+            isCancelled: () => state !== currentState,
+        }).then((check) => {
             if (state !== currentState) return;
             state.mermaid = check;
             maybeCompleteWorkerValidation(state);
@@ -730,6 +788,7 @@ const init = () => {
             lintCheck: state.lint,
             compileResult: state.compiled,
             mermaidCheck: state.mermaid,
+            uncheckedFeatures: getUncheckedFeatures(state.platform),
         });
         applyValidationResult(result, null, false);
     };
@@ -777,8 +836,8 @@ const init = () => {
         }
         if (state !== currentState) return;
         state.previewCancelled = true;
-        if (!state.previewApplied) renderSyncPreview(state);
-        if (state.validationRequested) {
+        if (!state.previewApplied && !state.syncPreviewAttempted) renderSyncPreview(state);
+        if (state.validationRequested && !state.syncValidationStarted && !state.validationApplied) {
             if (lintTimer) {
                 clearTimeout(lintTimer);
                 lintTimer = null;
@@ -813,6 +872,9 @@ const init = () => {
     };
 
     const handleContentChange = (value, { immediateValidation = false } = {}) => {
+        cancelHeadingScroll();
+        compileTask?.cancel();
+        lintTask?.cancel();
         if (renderTimer) {
             clearTimeout(renderTimer);
             renderTimer = null;
@@ -831,9 +893,11 @@ const init = () => {
             lintRequested: false,
             validationRequested: false,
             validationApplied: false,
+            syncValidationStarted: false,
             mermaidStarted: false,
             mermaid: null,
             previewApplied: false,
+            syncPreviewAttempted: false,
             previewCancelled: false,
         };
         currentState = state;
@@ -902,19 +966,61 @@ const init = () => {
         return null;
     };
 
+    const cancelHeadingScroll = () => {
+        headingScrollToken += 1;
+        if (headingScrollRaf) {
+            cancelAnimationFrame(headingScrollRaf);
+            headingScrollRaf = null;
+        }
+    };
+
     /** @param {string} id @param {ScrollBehavior} [behavior] */
     const scrollToHeading = (id, behavior = 'smooth') => {
+        cancelHeadingScroll();
         const preview = document.querySelector('#preview');
+        const output = document.querySelector('#output');
         const target = findOutputElementById(id);
         if (!preview || !target) return false;
-        const previewRect = preview.getBoundingClientRect();
-        const targetRect = target.getBoundingClientRect();
-        const top = preview.scrollTop + (targetRect.top - previewRect.top) - 8;
-        preview.scrollTo({ top: Math.max(0, top), behavior });
+        if (!output || !output.classList.contains('long-preview')) {
+            const previewRect = preview.getBoundingClientRect();
+            const targetRect = target.getBoundingClientRect();
+            const top = preview.scrollTop + (targetRect.top - previewRect.top) - 8;
+            preview.scrollTo({ top: Math.max(0, top), behavior });
+            return true;
+        }
+        target.scrollIntoView({ block: 'start', behavior: 'auto' });
+        const initialDelta = target.getBoundingClientRect().top - preview.getBoundingClientRect().top - 8;
+        preview.scrollTop = Math.max(0, preview.scrollTop + initialDelta);
+        const token = headingScrollToken;
+        let frames = 0;
+        let stableFrames = 0;
+        const settle = () => {
+            headingScrollRaf = null;
+            if (token !== headingScrollToken || !target.isConnected) return;
+            frames += 1;
+            const delta = target.getBoundingClientRect().top - preview.getBoundingClientRect().top - 8;
+            if (Math.abs(delta) <= 2) {
+                stableFrames += 1;
+                if (stableFrames >= 2 || frames >= 12) return;
+                headingScrollRaf = requestAnimationFrame(settle);
+                return;
+            }
+            stableFrames = 0;
+            const maxTop = Math.max(0, preview.scrollHeight - preview.clientHeight);
+            const nextTop = Math.min(maxTop, Math.max(0, preview.scrollTop + delta));
+            if (Math.abs(nextTop - preview.scrollTop) >= 1) {
+                preview.scrollTop = nextTop;
+            }
+            if (frames < 12) {
+                headingScrollRaf = requestAnimationFrame(settle);
+            }
+        };
+        headingScrollRaf = requestAnimationFrame(settle);
         return true;
     };
 
     const scrollBothTop = () => {
+        cancelHeadingScroll();
         const preview = document.querySelector('#preview');
         if (preview) preview.scrollTop = 0;
         if (editor) {

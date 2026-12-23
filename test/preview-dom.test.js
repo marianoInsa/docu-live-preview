@@ -137,4 +137,61 @@ describe('preview block reconciliation', () => {
         expect(output.querySelector('pre').textContent).toBe('new');
         expect(oldButton.isConnected).toBe(false);
     });
+
+    it('reuses keyed blocks across repeated updates while preserving enhancements and focus', () => {
+        const output = setup();
+        const applyBlocks = (blocks) => {
+            const oldByKey = readPreviewBlockMap(output);
+            const occurrences = new Map();
+            const desired = [];
+            const changed = [];
+            for (const html of blocks) {
+                const occurrence = occurrences.get(html) || 0;
+                occurrences.set(html, occurrence + 1);
+                const key = `${html}\u0000${occurrence}`;
+                const existing = oldByKey.get(key);
+                if (existing) {
+                    oldByKey.delete(key);
+                    desired.push({ key, nodes: existing });
+                } else {
+                    const nodes = createPreviewBlockNodes(html, key, { document });
+                    desired.push({ key, nodes });
+                    changed.push(...nodes);
+                }
+            }
+            applyPreviewBlocks(output, desired);
+            return changed;
+        };
+
+        const firstChanged = applyBlocks(['<p>keep</p>\n', '<p>keep</p>\n', '<pre><code>a</code></pre>\n']);
+        expect(firstChanged.length).toBeGreaterThan(0);
+
+        const [firstKeep, secondKeep] = Array.from(output.querySelectorAll('p'));
+        const pre = output.querySelector('pre');
+        const button = document.createElement('button');
+        button.className = 'code-copy-button';
+        let clicks = 0;
+        button.addEventListener('click', () => {
+            clicks += 1;
+        });
+        pre.appendChild(button);
+        const input = document.createElement('input');
+        firstKeep.appendChild(input);
+        input.focus();
+
+        // Repeated update: second duplicate removed, new block inserted, kept blocks preserved
+        const secondChanged = applyBlocks(['<p>keep</p>\n', '<pre><code>a</code></pre>\n', '<p>added</p>\n']);
+        expect(secondChanged.map((node) => node.textContent).join('')).toBe('added\n');
+        expect(output.querySelector('p')).toBe(firstKeep);
+        expect(secondKeep.isConnected).toBe(false);
+        expect(output.querySelector('pre')).toBe(pre);
+        expect(output.querySelector('.code-copy-button')).toBe(button);
+        button.click();
+        expect(clicks).toBe(1);
+        expect(document.activeElement).toBe(input);
+
+        // Third update: identical blocks produce zero changed nodes
+        const thirdChanged = applyBlocks(['<p>keep</p>\n', '<pre><code>a</code></pre>\n', '<p>added</p>\n']);
+        expect(thirdChanged).toEqual([]);
+    });
 });

@@ -141,4 +141,28 @@ describe('latest worker task', () => {
         worker.emit({ id: worker.messages[0].id, ok: true, result: { ok: true } });
         await expect(next).resolves.toEqual({ ok: true });
     });
+
+    it('cancels and terminates an active worker, but keeps an idle warm worker alive', async () => {
+        const workers = [];
+        const task = createLatestWorkerTask(() => {
+            const worker = createFakeWorker();
+            workers.push(worker);
+            return worker;
+        });
+
+        const first = task.run({ type: 'compile', markdown: 'idle test' });
+        const request = workers[0].messages[0];
+        workers[0].emit({ id: request.id, ok: true, result: { ok: true } });
+        await expect(first).resolves.toEqual({ ok: true });
+
+        // Idle cancel should not terminate the warm worker
+        task.cancel();
+        expect(workers[0].terminated).toBe(false);
+
+        // Active cancel should reject and terminate the busy worker
+        const second = task.run({ type: 'compile', markdown: 'active cancel' });
+        task.cancel();
+        await expect(second).rejects.toMatchObject({ code: 'WORKER_CANCELLED' });
+        expect(workers[0].terminated).toBe(true);
+    });
 });

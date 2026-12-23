@@ -118,6 +118,7 @@ export function createLatestWorkerTask(createWorker) {
             });
         },
         cancel() {
+            if (!active) return;
             cancelActive();
             terminateWorker();
         },
