@@ -82,23 +82,47 @@ Ruling: compile now emits per-block raw HTML when the document has no raw HTML t
 
 ## Final Measurements
 
-Command: `npm run bench:large-docs -- --runs=1` after all changes. Same environment and generated documents as the baseline. `validationMs` is now measured from the edit start; baseline validation was recorded after render, so compare `totalMs` with baseline `renderMs + validationMs`.
+Command: `npm run bench:large-docs -- --runs=1 --variants=default,raw-html,single-block` after all changes (including the unified sync/worker block-key path, worker/Mermaid cancellation, and `github-slugger` integration). Same environment as the baseline. `validationMs` is measured from the edit start; baseline validation was recorded after render, so compare `totalMs` with baseline `renderMs + validationMs`.
 
-| Size | Render (ms) | Validation from edit (ms) | Total settle (ms) | Initial max long task (ms) | Typing max long task (ms) | Typing max event-loop lag (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5k | 260 | 351 | 351 | 0 | 0 | 20 |
-| 25k | 914 | 375 | 914 | 0 | 0 | 17 |
-| 125k | 3,489 | 419 | 3,489 | 52 | 0 | 49 |
+### Default variant (multi-block with inline math)
+
+| Size | Render (ms) | Validation from edit (ms) | Total settle (ms) | Initial max long task (ms) | Initial p95 lag (ms) | Typing max long task (ms) | Typing max lag (ms) | Typing p95 lag (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5k | 275 | 353 | 353 | 51 | 23 | 0 | 23 | 7 |
+| 25k | 889 | 382 | 889 | 0 | 11 | 0 | 13 | 3 |
+| 125k | 3,494 | 439 | 3,494 | 50 | 5 | 0 | 71 | 9 |
 
 Baseline at 125k: render 1,903 ms + validation 2,963 ms = 4,866 ms total settle; initial max long task 1,896 ms; typing max long task 2,897 ms; typing max event-loop lag 6,029 ms.
 
-Final at 125k: render wall time increased to 3,489 ms because sanitization and parsing are deliberately sliced into small main-thread tasks. Total settle time improved to 3,489 ms, no typing long task was recorded, and the largest main-thread task during the update was 52 ms, within the budget of no task above 100 ms.
+Final at 125k (`default`): render wall time is 3,494 ms because sanitization and parsing are deliberately sliced into small main-thread tasks. Total settle time improved to 3,494 ms, typing max long task dropped to 0 ms, typing p95 event-loop lag is 9 ms, and the largest main-thread task during the update was 50 ms, within the budget of no task above 100 ms.
+
+### Raw HTML and single-block variants (measured known limits)
+
+| Variant | Size | Render (ms) | Validation from edit (ms) | Initial max long task (ms) | Typing max long task (ms) | Typing p95 lag (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `raw-html` | 5k | 217 | 370 | 65 | 66 | 56 |
+| `raw-html` | 25k | 501 | 690 | 288 | 270 | 12 |
+| `raw-html` | 125k | 2,021 | 2,021 | 1,584 | 1,409 | 10 |
+| `single-block` | 5k | 239 | 377 | 78 | 76 | 71 |
+| `single-block` | 25k | 568 | 862 | 355 | 336 | 17 |
+| `single-block` | 125k | 2,132 | 2,113 | 1,682 | 1,621 | 33 |
+
+These variants confirm the documented structural limits: documents containing raw HTML tokens fall back to a single full-document DOMPurify pass to preserve cross-block raw HTML structure, and a single huge unbroken block cannot be split across block slices.
+
+## Review Follow-ups Closed
+
+- Unified block-key scheme across synchronous (`<= 2,000` chars) and worker (`> 2,000` chars) paths using `compileMarkdown(..., { collectBlocks: true })` and `hasRawHtml`, preserving DOM nodes, Mermaid SVGs, copy buttons, listeners, and focus across the threshold.
+- Immediate cancellation of superseded active compile/lint workers when switching to small, empty, or oversized documents (while leaving idle workers warm), plus `isCancelled` early-exit between Mermaid fences in `checkMermaidFences` and `parseFences`.
+- Per-revision `syncPreviewAttempted` and `syncValidationStarted` guards preventing duplicate synchronous fallback runs when compile and lint workers fail together.
+- Explicit parity tests and documentation for the DOM-free raw HTML style scanner on `<noscript>`, `<template>`, `<textarea>`, and `<title>`.
+- Expanded benchmark (`p95` metrics plus `raw-html` and `single-block` variants) and E2E coverage for 2k threshold crossing, >20k `content-visibility` scroll sync, >20k anchor navigation, and simultaneous worker failure.
+- `scrollToHeading` in `#output.long-preview` uses `scrollIntoView` + a bounded `requestAnimationFrame` settle loop so internal heading links land accurately despite `content-visibility: auto` estimated off-screen heights.
 
 ## Tests Added
 
-- Compile/sanitize parity on the edge-case corpus, including raw HTML fallback and per-block output concatenation.
-- DOM-free compile check in a Node environment, including GitHub platform style diagnostics.
-- Latest-wins worker cancellation, stale message rejection, error propagation, and disposal.
-- Keyed block reconciliation with identity, reorder, focus, checkbox, enhancement, and listener preservation.
-- Browser validation composition parity and Mermaid fence validation from compiled locations.
-- E2E stale-result test: a busy 125k compile cannot overwrite a newer edit, and the newer validation status does not get replaced by the stale incomplete result.
+- Compile/sanitize parity on the edge-case corpus, including raw HTML fallback, `hasRawHtml` flag, and per-block output concatenation.
+- DOM-free compile check in a Node environment, including GitHub platform style diagnostics and exotic `<noscript>`/`<template>`/`<textarea>`/`<title>` cases.
+- Latest-wins worker cancellation, idle-worker preservation on `cancel()`, stale message rejection, error propagation, and disposal.
+- Keyed block reconciliation and pre-parsed block map reuse with identity, reorder, focus, checkbox, enhancement, and listener preservation.
+- Browser validation composition parity (`schemaVersion`, `coverage`, `uncheckedFeatures`) and cancellable Mermaid fence validation from compiled locations.
+- E2E coverage for stale 125k edits, worker startup fallback, simultaneous compile+lint failure fallback, 2k threshold crossing, >20k `content-visibility` scroll sync, and >20k internal anchor navigation.
