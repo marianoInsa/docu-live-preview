@@ -68,7 +68,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build --build-arg COMMIT_SHA=${{ github.sha }} -t docu-live-preview:ci .
+      - run: docker build -t docu-live-preview:ci .
       - name: Smoke test container
         shell: bash
         run: |
@@ -85,9 +85,9 @@ jobs:
             fi
             sleep 1
           done
-          short_sha="${GITHUB_SHA::7}"
           index_html=$(curl -fsS http://127.0.0.1:8080/)
-          echo "$index_html" | grep -q "<meta name=\"commit-hash\" content=\"${short_sha}\">"
+          echo "$index_html" | grep -q "<title>Docu Live Preview</title>"
+          ! echo "$index_html" | grep -q "commit-hash"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/some/route)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/css/style.css)" = "200"
       - name: Stop container
