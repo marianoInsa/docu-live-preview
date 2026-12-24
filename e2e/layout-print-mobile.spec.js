@@ -181,7 +181,7 @@ test.describe('mobile 390x844', () => {
       const selectors = [
         '#open-button', '#save-button', '#clear-button', '#reset-button',
         '#copy-button', '#copy-preview-button', '#html-to-markdown-button', '#export-button',
-        '#preview-only-button', '#swap-layout-button',
+        '#toggle-problems-button', '#preview-only-button', '#swap-layout-button',
         '#sync-scroll-checkbox', '#theme-checkbox', '#rtl-checkbox', '#github-markdown-checkbox',
         '#new-document-button', '.doc-tab.active', '.doc-tab.active .doc-tab-title',
       ];

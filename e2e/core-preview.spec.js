@@ -13,11 +13,12 @@ test.beforeEach(async ({ page }) => {
   await grantClipboard(page);
 });
 
-test('default template renders preview, footer and links without console errors', async ({ page }) => {
+test('default template renders preview and links without footer, commit meta or console errors', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
 
-  await expect(page.locator('#footer')).toHaveText(/^Commit [0-9a-f]{7}$/);
+  await expect(page.locator('#footer, footer')).toHaveCount(0);
+  await expect(page.locator('meta[name="commit-hash"]')).toHaveCount(0);
   const github = await page.locator('#github a').evaluate((a) => ({
     target: a.getAttribute('target'),
     rel: a.getAttribute('rel'),

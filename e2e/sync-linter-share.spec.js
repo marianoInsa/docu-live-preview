@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { BASE_URL, grantClipboard, gotoApp, setEditor, wirePage } from './helpers.js';
+import { BASE_URL, enableProblems, grantClipboard, gotoApp, setEditor, wirePage } from './helpers.js';
 
 test.beforeEach(async ({ page }) => {
   await grantClipboard(page);
@@ -135,6 +135,7 @@ test('sync scroll is bidirectional and settles without runaway loop', async ({ p
 test('linter markers are visible in the editor', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const lintMd = '# Lint Sample   \n\n\n\nText with trailing spaces   \n\n\nSecond paragraph.\n';
   await setEditor(page, lintMd);

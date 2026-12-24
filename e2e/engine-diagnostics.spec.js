@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
+  enableProblems,
   grantClipboard,
   gotoApp,
   setEditor,
@@ -52,9 +53,79 @@ async function hoverLineForMarker(page, lineIndex, pattern) {
   return last;
 }
 
+test('problems are hidden by default and can be toggled on and off', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  const toggleButton = page.locator('#toggle-problems-button');
+  await expect(toggleButton).toHaveText('Show problems');
+  await expect(toggleButton).toHaveAttribute('aria-pressed', 'false');
+
+  const lintMd = '# Lint Sample   \n\n\n\nText with trailing spaces   \n';
+  await setEditor(page, lintMd);
+  await page.waitForTimeout(500);
+  await expect(status(page)).toBeHidden();
+  expect(await squigglyCount(page)).toBe(0);
+
+  await toggleButton.click();
+  await expect(toggleButton).toHaveText('Hide problems');
+  await expect(toggleButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText(/\d+ problems?/);
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBeGreaterThan(0);
+
+  await toggleButton.click();
+  await expect(toggleButton).toHaveText('Show problems');
+  await expect(toggleButton).toHaveAttribute('aria-pressed', 'false');
+  await expect(status(page)).toBeHidden();
+  await expect.poll(() => squigglyCount(page), { timeout: 5000 }).toBe(0);
+
+  await setEditor(page, '# Bad Math\n\n$\\frac{$\n');
+  await page.waitForTimeout(500);
+  await expect(status(page)).toBeHidden();
+  expect(await squigglyCount(page)).toBe(0);
+
+  await toggleButton.click();
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText('1 problem');
+  await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBeGreaterThan(0);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('problems visibility preference persists across reload', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  await setEditor(page, '# Bad Math\n\n$\\frac{$\n');
+  await enableProblems(page);
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText('1 problem');
+
+  await page.reload({ waitUntil: 'load' });
+  await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+  await expect(page.locator('#toggle-problems-button')).toHaveText('Hide problems');
+  await expect(page.locator('#toggle-problems-button')).toHaveAttribute('aria-pressed', 'true');
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText('1 problem');
+
+  await page.locator('#toggle-problems-button').click();
+  await expect(status(page)).toBeHidden();
+  await page.reload({ waitUntil: 'load' });
+  await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+  await expect(page.locator('#toggle-problems-button')).toHaveText('Show problems');
+  await expect(page.locator('#toggle-problems-button')).toHaveAttribute('aria-pressed', 'false');
+  await expect(status(page)).toBeHidden();
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
 test('linter findings show markers and status; clean document hides status', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const lintMd = '# Lint Sample   \n\n\n\nText with trailing spaces   \n\n\nSecond paragraph.\n';
   await setEditor(page, lintMd);
@@ -78,6 +149,7 @@ test('linter findings show markers and status; clean document hides status', asy
 test('invalid math shows a KaTeX marker and problem status', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   await setEditor(page, '# Bad Math\n\n$\\frac{$\n');
 
@@ -96,6 +168,7 @@ test('invalid math shows a KaTeX marker and problem status', async ({ page }) =>
 test('GitHub Markdown highlight shows platform diagnostic after toggling', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   await setEditor(page, '# Highlight\n\n==x==\n');
   await expect(status(page)).toBeHidden();
@@ -123,6 +196,7 @@ test('GitHub Markdown highlight shows platform diagnostic after toggling', async
 test('broken Mermaid fence shows a Mermaid diagnostic asynchronously', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const md = [
     '# Broken Mermaid',
@@ -202,6 +276,7 @@ test('documents over 100k characters show visible incomplete validation status',
   test.setTimeout(120000);
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const large = `# Large Document\n\n${'Lorem ipsum dolor sit amet. '.repeat(4000)}`;
   expect(large.length).toBeGreaterThan(100000);
@@ -223,6 +298,7 @@ test('whitespace-only documents over 100k characters show incomplete validation 
   test.setTimeout(120000);
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const whitespace = '\n'.repeat(100001);
   expect(whitespace.trim()).toBe('');
@@ -244,6 +320,7 @@ test('whitespace-only documents over 100k characters show incomplete validation 
 test('validation UI update failures do not become unhandled rejections', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   await page.evaluate(() => {
     const testWindow = /** @type {any} */ (window);

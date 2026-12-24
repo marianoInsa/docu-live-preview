@@ -44,6 +44,15 @@ export async function gotoApp(page) {
   await page.locator('#output h1').first().waitFor({ state: 'visible', timeout: 30000 });
 }
 
+export async function enableProblems(page) {
+  const button = page.locator('#toggle-problems-button');
+  await button.waitFor({ state: 'visible' });
+  if ((await button.getAttribute('aria-pressed')) !== 'true') {
+    await button.click();
+  }
+  await page.locator('#toggle-problems-button[aria-pressed="true"]').waitFor({ state: 'visible' });
+}
+
 export async function setEditor(page, text) {
   await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
   await page.keyboard.press('Control+A');

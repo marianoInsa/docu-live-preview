@@ -146,6 +146,9 @@ async function measureRun(browser, baseUrl, size, variant = 'default') {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.addInitScript(() => {
+        window.localStorage.setItem('com.doculivepreview:problems_settings', 'true');
+    });
     await installSampler(page);
     await page.goto(baseUrl, { waitUntil: 'load' });
     await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import LZString from 'lz-string';
 import { createLargeDocument } from '../scripts/large-doc-fixture.mjs';
-import { gotoApp, grantClipboard, setEditor, setEditorViaClipboard, wirePage } from './helpers.js';
+import { enableProblems, gotoApp, grantClipboard, setEditor, setEditorViaClipboard, wirePage } from './helpers.js';
 
 const readEditorScroll = (page) => page.evaluate(() => {
   const editor = document.querySelector('.monaco-editor');
@@ -40,6 +40,7 @@ test('stale large-document preview and validation cannot overwrite a newer edit'
   test.setTimeout(120000);
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const large = createLargeDocument(125000);
   await page.evaluate((value) => navigator.clipboard.writeText(value), large.markdown);
@@ -84,6 +85,7 @@ test('falls back to synchronous rendering and validation when Worker constructio
   });
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const doc = createLargeDocument(25000);
   await page.evaluate((value) => navigator.clipboard.writeText(value), doc.markdown);
@@ -166,6 +168,7 @@ test('long document (>20,000 chars) scroll-sync stays bidirectional and stable w
   test.setTimeout(120000);
   const state = wirePage(page);
   await gotoApp(page);
+  await enableProblems(page);
 
   const doc = createLargeDocument(25000);
   await setEditorViaClipboard(page, doc.markdown);
@@ -323,6 +326,7 @@ test('long document (>20,000 chars) internal anchor navigation lands accurately 
 test('simultaneous compile and lint worker failure falls back cleanly once', async ({ page }) => {
   test.setTimeout(120000);
   await page.addInitScript(() => {
+    localStorage.setItem('com.doculivepreview:problems_settings', 'true');
     const win = /** @type {any} */ (window);
     win.__workerCalls = 0;
     win.Worker = class {
