@@ -35,7 +35,8 @@ const STORAGE_KEYS = {
     scroll: 'scroll_bar_settings',
     theme: 'theme_settings',
     rtl: 'rtl_settings',
-    github: 'github_markdown_settings'
+    github: 'github_markdown_settings',
+    problems: 'problems_settings'
 };
 const BOOT_THEME_KEY = 'com.doculivepreview_theme';
 const CONFIRM_RESET_MESSAGE = 'Are you sure you want to reset? Your changes will be lost.';
@@ -142,6 +143,7 @@ const init = () => {
     let hasEdited = false;
     let scrollBarSync = false;
     let githubMode = false;
+    let showProblems = false;
     let currentDocId = null;
     let activeShareHash = null;
     let pendingHeading = null;
@@ -735,8 +737,9 @@ const init = () => {
     };
 
     const runSyncValidation = async (state) => {
-        if (state.syncValidationStarted || state.validationApplied) return;
+        if (!showProblems || state.syncValidationStarted || state.validationApplied) return;
         state.syncValidationStarted = true;
+        const runId = ++state.validationRunId;
         let result;
         let error;
         let failed = false;
@@ -749,24 +752,27 @@ const init = () => {
             failed = true;
             error = caught;
         }
-        if (state !== currentState) return;
-        applyValidationResult(result, error, failed);
+        if (state !== currentState || state.validationRunId !== runId) return;
+        state.validationOutcome = { result, error, failed };
         state.validationApplied = true;
+        if (!showProblems) return;
+        applyValidationResult(result, error, failed);
     };
 
     const startMermaidValidation = (state) => {
-        if (state.mermaidStarted || !state.compiled) return;
+        if (!showProblems || state.mermaidStarted || !state.compiled) return;
         state.mermaidStarted = true;
+        const runId = state.activeValidationRunId;
         const fences = Array.isArray(state.compiled.fences) ? state.compiled.fences : [];
         checkMermaidFences(fences, {
             file: null,
-            isCancelled: () => state !== currentState,
+            isCancelled: () => state !== currentState || !showProblems || state.validationRunId !== runId,
         }).then((check) => {
-            if (state !== currentState) return;
+            if (state !== currentState || !showProblems || state.validationRunId !== runId) return;
             state.mermaid = check;
             maybeCompleteWorkerValidation(state);
         }).catch((error) => {
-            if (state !== currentState) return;
+            if (state !== currentState || !showProblems || state.validationRunId !== runId) return;
             state.mermaid = {
                 id: 'mermaid',
                 status: 'failed',
@@ -781,7 +787,7 @@ const init = () => {
     };
 
     const maybeCompleteWorkerValidation = (state) => {
-        if (state !== currentState || !state.validationRequested || state.validationApplied) return;
+        if (state !== currentState || !showProblems || !state.validationRequested || state.validationApplied) return;
         if (!state.lint || !state.compiled || !state.mermaid) return;
         state.validationApplied = true;
         const result = composeValidation({
@@ -790,12 +796,15 @@ const init = () => {
             mermaidCheck: state.mermaid,
             uncheckedFeatures: getUncheckedFeatures(state.platform),
         });
+        state.validationOutcome = { result, error: null, failed: false };
         applyValidationResult(result, null, false);
     };
 
     const requestWorkerValidation = (state) => {
-        if (state !== currentState || state.validationRequested) return;
+        if (!showProblems || state !== currentState || state.validationRequested) return;
         state.validationRequested = true;
+        const runId = ++state.validationRunId;
+        state.activeValidationRunId = runId;
         if (state.text.length > LINT_MAX_CHARS) {
             state.lint = skippedLintCheck(state.text.length);
         } else {
@@ -806,11 +815,11 @@ const init = () => {
                 markdown: state.text,
                 options: { maxLength: LINT_MAX_CHARS },
             }).then((check) => {
-                if (state !== currentState) return;
+                if (state !== currentState || !showProblems || state.validationRunId !== runId) return;
                 state.lint = check;
                 maybeCompleteWorkerValidation(state);
             }).catch((error) => {
-                if (isCancelledError(error) || state !== currentState) return;
+                if (isCancelledError(error) || state !== currentState || !showProblems || state.validationRunId !== runId) return;
                 fallbackToSync(state);
             });
         }
@@ -837,7 +846,7 @@ const init = () => {
         if (state !== currentState) return;
         state.previewCancelled = true;
         if (!state.previewApplied && !state.syncPreviewAttempted) renderSyncPreview(state);
-        if (state.validationRequested && !state.syncValidationStarted && !state.validationApplied) {
+        if (showProblems && state.validationRequested && !state.syncValidationStarted && !state.validationApplied) {
             if (lintTimer) {
                 clearTimeout(lintTimer);
                 lintTimer = null;
@@ -857,7 +866,7 @@ const init = () => {
             if (state !== currentState) return;
             lastCompileMs = Math.min(5000, performance.now() - started);
             state.compiled = compiled;
-            if (state.validationRequested) {
+            if (showProblems && state.validationRequested) {
                 startMermaidValidation(state);
                 maybeCompleteWorkerValidation(state);
             }
@@ -869,6 +878,39 @@ const init = () => {
             if (isCancelledError(error) || state !== currentState) return;
             fallbackToSync(state);
         });
+    };
+
+    const scheduleValidationForState = (state, { immediate = false } = {}) => {
+        if (lintTimer) {
+            clearTimeout(lintTimer);
+            lintTimer = null;
+        }
+        if (!state) return;
+        const isEmpty = state.text.length <= LINT_MAX_CHARS && state.text.trim() === '';
+        if (!showProblems || isEmpty) {
+            clearValidationUi();
+            return;
+        }
+        if (state.validationApplied && state.validationOutcome) {
+            const { result, error, failed } = state.validationOutcome;
+            applyValidationResult(result, error, failed);
+            return;
+        }
+        const useWorker = workersEnabled && state.text.length > SYNC_RENDER_MAX_CHARS;
+        if (immediate) {
+            if (useWorker) requestWorkerValidation(state);
+            else runSyncValidation(state);
+            return;
+        }
+        lintTimer = setTimeout(() => {
+            lintTimer = null;
+            if (state !== currentState || !showProblems) return;
+            if (workersEnabled && state.text.length > SYNC_RENDER_MAX_CHARS) {
+                requestWorkerValidation(state);
+            } else {
+                runSyncValidation(state);
+            }
+        }, LINT_DELAY_MS);
     };
 
     const handleContentChange = (value, { immediateValidation = false } = {}) => {
@@ -893,6 +935,9 @@ const init = () => {
             lintRequested: false,
             validationRequested: false,
             validationApplied: false,
+            validationRunId: 0,
+            activeValidationRunId: 0,
+            validationOutcome: null,
             syncValidationStarted: false,
             mermaidStarted: false,
             mermaid: null,
@@ -901,7 +946,6 @@ const init = () => {
             previewCancelled: false,
         };
         currentState = state;
-        const isEmpty = text.length <= LINT_MAX_CHARS && text.trim() === '';
 
         if (workersEnabled && text.length > SYNC_RENDER_MAX_CHARS) {
             const delay = Math.min(400, Math.max(16, Math.round(lastCompileMs / 2)));
@@ -909,32 +953,12 @@ const init = () => {
                 renderTimer = null;
                 if (state === currentState) runWorkerCompile(state);
             }, delay);
-            if (isEmpty) {
-                clearValidationUi();
-            } else if (immediateValidation) {
-                requestWorkerValidation(state);
-            } else {
-                lintTimer = setTimeout(() => {
-                    lintTimer = null;
-                    if (state !== currentState) return;
-                    if (workersEnabled) requestWorkerValidation(state);
-                    else runSyncValidation(state);
-                }, LINT_DELAY_MS);
-            }
+            scheduleValidationForState(state, { immediate: immediateValidation });
             return;
         }
 
         renderSyncPreview(state);
-        if (isEmpty) {
-            clearValidationUi();
-        } else if (immediateValidation) {
-            runSyncValidation(state);
-        } else {
-            lintTimer = setTimeout(() => {
-                lintTimer = null;
-                if (state === currentState) runSyncValidation(state);
-            }, LINT_DELAY_MS);
-        }
+        scheduleValidationForState(state, { immediate: immediateValidation });
     };
 
     const updatePreviewAndValidation = (value, options = {}) => {
@@ -1960,11 +1984,47 @@ const init = () => {
         });
     };
 
-    const initFooter = () => {
-        const footer = document.querySelector('#footer') || document.querySelector('footer');
-        if (!footer) return;
-        const hash = typeof __COMMIT_HASH__ !== 'undefined' ? __COMMIT_HASH__ : 'dev';
-        footer.textContent = `Commit ${hash}`;
+    const updateProblemsButton = (button, enabled) => {
+        if (!button) return;
+        button.setAttribute('aria-pressed', String(enabled));
+        button.textContent = enabled ? 'Hide problems' : 'Show problems';
+    };
+
+    const setProblemsVisible = (enabled) => {
+        showProblems = Boolean(enabled);
+        if (!showProblems) {
+            if (lintTimer) {
+                clearTimeout(lintTimer);
+                lintTimer = null;
+            }
+            lintTask?.cancel();
+            if (currentState && !currentState.validationApplied) {
+                currentState.validationRunId += 1;
+                currentState.validationRequested = false;
+                currentState.lintRequested = false;
+                currentState.lint = null;
+                currentState.mermaidStarted = false;
+                currentState.mermaid = null;
+                currentState.syncValidationStarted = false;
+            }
+            clearValidationUi();
+        } else if (currentState) {
+            scheduleValidationForState(currentState, { immediate: true });
+        }
+        if (editor) editor.layout();
+    };
+
+    const initProblemsToggle = (settings) => {
+        showProblems = Boolean(settings);
+        const button = /** @type {HTMLButtonElement | null} */ (document.querySelector('#toggle-problems-button'));
+        if (!button) return;
+        updateProblemsButton(button, showProblems);
+        button.addEventListener('click', () => {
+            const next = !showProblems;
+            updateProblemsButton(button, next);
+            saveSetting(STORAGE_KEYS.problems, next);
+            setProblemsVisible(next);
+        });
     };
 
     const loadInitialDocument = () => {
@@ -2008,11 +2068,11 @@ const init = () => {
 
     // ----- entry point -----
     editor = setupEditor();
-    initFooter();
     initThemeToggle(loadThemeSettings());
     initScrollBarSync(loadSetting(STORAGE_KEYS.scroll, false));
     initRtlToggle(loadSetting(STORAGE_KEYS.rtl, false));
     initGithubMarkdownToggle(loadSetting(STORAGE_KEYS.github, false));
+    initProblemsToggle(loadSetting(STORAGE_KEYS.problems, false));
     setupPreviewScrollSync();
     setupOpenButton();
     setupHtmlToMarkdownButton();

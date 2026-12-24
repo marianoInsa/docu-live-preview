@@ -12,8 +12,6 @@
   --divider: #d0d7de;
   --divider-hover: #afb8c1;
   --divider-active: #8c959f;
-  --footer-bg: #f6f8fa;
-  --footer-text: #59636e;
   --header-bg: #24292f;
   --header-text: #f0f6fc;
   --header-control-bg: rgb(240 246 252 / 8%);
@@ -45,8 +43,6 @@
   --divider: #30363d;
   --divider-hover: #444c56;
   --divider-active: #768390;
-  --footer-bg: #22272e;
-  --footer-text: #9198a1;
   --header-bg: #1c2128;
   --header-text: #e6edf3;
   --header-control-bg: rgb(230 237 243 / 6%);
@@ -188,6 +184,11 @@ header a:focus-visible {
 #open-button:hover {
   background: var(--header-control-hover);
   text-decoration: none;
+}
+
+.toolbar-button[aria-pressed="true"] {
+  background: var(--header-control-hover);
+  border-color: #58a6ff;
 }
 
 .toolbar-button:focus-visible,
@@ -403,18 +404,6 @@ header a:focus-visible {
 .doc-tab-new:hover {
   background: var(--surface-2);
   color: var(--text);
-}
-
-footer,
-#footer {
-  flex-shrink: 0;
-  padding: 6px 12px;
-  background-color: var(--footer-bg);
-  color: var(--footer-text);
-  border-top: 1px solid var(--border);
-  text-align: center;
-  font-size: 11px;
-  line-height: 1.4;
 }
 
 .validation-status {
@@ -808,8 +797,6 @@ footer,
   }
 
   header,
-  footer,
-  #footer,
   #document-tabs,
   #validation-status,
   #edit,

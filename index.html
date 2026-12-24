@@ -30,7 +30,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" type="text/css" href="css/style.css?v=41726858a2ba">
+    <link rel="stylesheet" type="text/css" href="css/style.css?v=8202a89a2536">
     <link rel="icon" type="image/png" href="favicon.png?v=2">
     <script type="module" src="/src/main.js?v=1.13.0"></script>
     <title>Docu Live Preview</title>
@@ -79,6 +79,7 @@
                     <label class="toolbar-toggle"><input type="checkbox" id="github-markdown-checkbox"><span>GitHub Markdown</span></label>
                 </div>
                 <div class="toolbar-group">
+                    <button type="button" id="toggle-problems-button" class="toolbar-button" aria-pressed="false" aria-controls="validation-status">Show problems</button>
                     <button type="button" id="preview-only-button" class="toolbar-button" aria-pressed="false">Preview only</button>
                     <button type="button" id="swap-layout-button" class="toolbar-button" aria-pressed="false">Swap sides</button>
                 </div>
@@ -109,7 +110,5 @@
             </div>
         </div>
     </div>
-
-    <footer id="footer"></footer>
   </body>
 </html>
