@@ -2301,11 +2301,39 @@ const init = async () => {
     }
     loadInitialDocument();
     refreshScrollMetrics();
-    requestAnimationFrame(() => {
-        setTimeout(() => {
-            ensureMathStylesSafely();
-        }, 0);
-    });
+    const loadMathStylesAfterFirstPaint = () => {
+        let loaded = false;
+        /** @type {PerformanceObserver | null} */
+        let observer = null;
+        const load = () => {
+            if (loaded) return;
+            loaded = true;
+            if (observer) observer.disconnect();
+            setTimeout(() => {
+                ensureMathStylesSafely();
+            }, 0);
+        };
+        if (typeof PerformanceObserver === 'function') {
+            const paintObserver = new PerformanceObserver((list) => {
+                if (list.getEntries().some((entry) => entry.name === 'first-paint'
+                    || entry.name === 'first-contentful-paint')) {
+                    load();
+                }
+            });
+            observer = paintObserver;
+            try {
+                paintObserver.observe({ type: 'paint', buffered: true });
+                return;
+            } catch {
+                observer = null;
+                paintObserver.disconnect();
+            }
+        }
+        requestAnimationFrame(() => {
+            requestAnimationFrame(load);
+        });
+    };
+    loadMathStylesAfterFirstPaint();
     scheduleAnalytics();
 };
 
