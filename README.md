@@ -14,6 +14,8 @@ make setup
 make build
 ```
 
+The shell uses a committed default-preview snapshot. After changing the default sample or renderer, regenerate it with `npm run prerender`. To enforce the shell byte and markup budgets against `dist/`, run `npm run check:budget`.
+
 ## Local Development
 
 ```bash
@@ -24,7 +26,11 @@ make dev
 
 ```bash
 npm test
+npm run verify
+npm run test:e2e
 ```
+
+`npm run verify` runs lint, typecheck, coverage, build, and `npm run check:budget`.
 
 ## Docker / Self-hosting
 
@@ -42,6 +48,8 @@ Published as a static site on Cloudflare Workers:
 ## Engine documentation
 
 See [docs/engine.md](docs/engine.md) for the Markdown engine contracts, diagnostic schema, platform profiles, lint configuration, and validation limits.
+
+See [docs/performance.md](docs/performance.md) for the measured shell performance, lazy-loading architecture, and budget checks.
 
 ## License
 
