@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { DEFAULT_INPUT } from '../src/sample-document.js';
 import { gotoApp, waitForEditor, wirePage } from './helpers.js';
 
 const CODEMIRROR_URL = /codemirror/i;
@@ -47,7 +48,36 @@ test('types immediately into the textarea and mirrors the value after the chunk 
       .join('\n')
   );
   expect(cmValue).toBe('# Upgraded During Load\n\nfinal value');
+  await expect(page.locator('.cm-content')).toHaveAttribute('aria-label', 'Markdown input');
   await expect(page.locator('#output').getByRole('heading', { name: 'Upgraded During Load', level: 1 })).toBeVisible();
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('undo reverts typing done in the textarea before CodeMirror loads', async ({ page }) => {
+  const state = wirePage(page);
+  await page.route('**/assets/*codemirror*', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await route.continue();
+  });
+
+  await gotoApp(page);
+  await page.locator('#editor-input').click({ position: { x: 80, y: 30 } });
+  await page.keyboard.press('Control+A');
+  await page.keyboard.insertText('# Typed Before Upgrade');
+  expect(await page.locator('#editor-input').inputValue()).toBe('# Typed Before Upgrade');
+
+  await waitForEditor(page);
+  const readValue = () => page.evaluate(() =>
+    Array.from(document.querySelectorAll('.cm-editor .cm-line'))
+      .map((line) => line.textContent)
+      .join('\n')
+  );
+  expect(await readValue()).toBe('# Typed Before Upgrade');
+
+  await page.keyboard.press('Control+z');
+  await expect.poll(readValue).toBe(DEFAULT_INPUT);
 
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);

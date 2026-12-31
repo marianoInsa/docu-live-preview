@@ -66,6 +66,23 @@ const editorTheme = EditorView.theme({
 });
 
 /**
+ * @param {string} from
+ * @param {string} to
+ */
+function computeEdit(from, to) {
+  let start = 0;
+  const maxStart = Math.min(from.length, to.length);
+  while (start < maxStart && from[start] === to[start]) start += 1;
+  let fromEnd = from.length;
+  let toEnd = to.length;
+  while (fromEnd > start && toEnd > start && from[fromEnd - 1] === to[toEnd - 1]) {
+    fromEnd -= 1;
+    toEnd -= 1;
+  }
+  return { from: start, to: fromEnd, insert: to.slice(start, toEnd) };
+}
+
+/**
  * Creates the CodeMirror 6 editor handle. Statically imports every CodeMirror
  * package so Vite emits this module as its own lazy chunk.
  *
@@ -73,6 +90,7 @@ const editorTheme = EditorView.theme({
  *   parent: HTMLElement,
  *   value: string,
  *   selection?: { start: number, end: number },
+ *   historyEdits?: Array<{ fromValue: string, toValue: string }>,
  *   scrollTop?: number,
  *   dark?: boolean,
  *   diagnostics?: any[],
@@ -84,6 +102,7 @@ export function createCodeMirrorAdapter({
   parent,
   value,
   selection = { start: 0, end: 0 },
+  historyEdits = [],
   scrollTop = 0,
   dark = false,
   diagnostics = [],
@@ -91,33 +110,67 @@ export function createCodeMirrorAdapter({
   onScroll = () => {},
 }) {
   let suppressChange = false;
+  const documentValue = value || '';
+  const extensions = [
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    highlightSpecialChars(),
+    history(),
+    drawSelection(),
+    dropCursor(),
+    highlightActiveLine(),
+    indentOnInput(),
+    syntaxHighlighting(markdownHighlightStyle),
+    markdown({ base: markdownLanguage }),
+    EditorView.lineWrapping,
+    lintGutter(),
+    search({ top: true }),
+    keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+    editorTheme,
+    EditorView.contentAttributes.of({ 'aria-label': 'Markdown input' }),
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged && !suppressChange) {
+        onChange(update.state.doc.toString());
+      }
+    }),
+  ];
 
-  const state = EditorState.create({
-    doc: value || '',
-    selection: { anchor: selection.start, head: selection.end },
-    extensions: [
-      lineNumbers(),
-      highlightActiveLineGutter(),
-      highlightSpecialChars(),
-      history(),
-      drawSelection(),
-      dropCursor(),
-      highlightActiveLine(),
-      indentOnInput(),
-      syntaxHighlighting(markdownHighlightStyle),
-      markdown({ base: markdownLanguage }),
-      EditorView.lineWrapping,
-      lintGutter(),
-      search({ top: true }),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
-      editorTheme,
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged && !suppressChange) {
-          onChange(update.state.doc.toString());
+  /** @type {EditorState | null} */
+  let state = null;
+  if (Array.isArray(historyEdits) && historyEdits.length > 0) {
+    const first = historyEdits[0];
+    const last = historyEdits[historyEdits.length - 1];
+    if (
+      first
+      && last
+      && typeof first.fromValue === 'string'
+      && typeof last.toValue === 'string'
+      && last.toValue === documentValue
+    ) {
+      let replayed = EditorState.create({ doc: first.fromValue, extensions });
+      let valid = true;
+      for (const edit of historyEdits) {
+        if (!edit || typeof edit.fromValue !== 'string' || typeof edit.toValue !== 'string') {
+          valid = false;
+          break;
         }
-      }),
-    ],
-  });
+        if (edit.fromValue === edit.toValue) continue;
+        replayed = replayed.update({ changes: computeEdit(edit.fromValue, edit.toValue) }).state;
+      }
+      if (valid && replayed.doc.toString() === documentValue) {
+        state = replayed.update({
+          selection: { anchor: selection.start, head: selection.end },
+        }).state;
+      }
+    }
+  }
+  if (state === null) {
+    state = EditorState.create({
+      doc: documentValue,
+      selection: { anchor: selection.start, head: selection.end },
+      extensions,
+    });
+  }
 
   const view = new EditorView({ state, parent });
 

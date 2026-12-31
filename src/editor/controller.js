@@ -54,12 +54,23 @@ export function createEditorController({
   let composing = false;
   /** @type {Array<() => void>} */
   let compositionEndWaiters = [];
+  /** @type {Array<{ fromValue: string, toValue: string }>} */
+  let pendingHistory = [];
+  let trackedValue = '';
 
   if (textarea) {
     if (typeof initialValue === 'string') {
       textarea.value = initialValue;
     }
+    trackedValue = textarea.value;
     adapter = createTextareaAdapter({ textarea, onChange, onScroll });
+
+    textarea.addEventListener('input', () => {
+      const next = textarea.value;
+      if (next === trackedValue) return;
+      pendingHistory.push({ fromValue: trackedValue, toValue: next });
+      trackedValue = next;
+    });
 
     textarea.addEventListener('compositionstart', () => {
       composing = true;
@@ -122,6 +133,7 @@ export function createEditorController({
         parent: container,
         value,
         selection: { start, end },
+        historyEdits: pendingHistory.slice(),
         scrollTop,
         dark: darkTheme,
         diagnostics: pendingDiagnostics,
@@ -136,6 +148,7 @@ export function createEditorController({
 
     adapter.destroy();
     textarea.remove();
+    pendingHistory = [];
     adapter = cmAdapter;
     upgraded = true;
     upgradePromise = null;
@@ -157,6 +170,10 @@ export function createEditorController({
     getValue: () => (adapter ? adapter.getValue() : ''),
     setValue: (value) => {
       if (adapter) adapter.setValue(typeof value === 'string' ? value : '');
+      if (!upgraded && textarea) {
+        trackedValue = textarea.value;
+        pendingHistory = [];
+      }
     },
     focus: () => {
       if (adapter) adapter.focus();

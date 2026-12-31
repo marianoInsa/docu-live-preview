@@ -46,6 +46,8 @@ describe('createCodeMirrorAdapter', () => {
     adapters.push(adapter);
 
     expect(parent.querySelector('.cm-editor')).not.toBeNull();
+    expect(parent.querySelector('.cm-content')?.getAttribute('aria-label')).toBe('Markdown input');
+    expect(parent.querySelector('.cm-content')?.getAttribute('role')).toBe('textbox');
     expect(adapter.getValue()).toBe('# Hello\n\nworld');
 
     const scroller = parent.querySelector('.cm-scroller');
@@ -89,5 +91,29 @@ describe('createCodeMirrorAdapter', () => {
     expect(adapter.getValue()).toBe('');
     adapter.setValue('x');
     expect(adapter.getValue()).toBe('x');
+  });
+
+  it('seeds undo history from textarea edits so pre-upgrade typing is undoable', () => {
+    const parent = makeContainer();
+    const adapter = createCodeMirrorAdapter({
+      parent,
+      value: 'hello world',
+      selection: { start: 11, end: 11 },
+      historyEdits: [
+        { fromValue: 'hello', toValue: 'hello w' },
+        { fromValue: 'hello w', toValue: 'hello world' },
+      ],
+    });
+    adapters.push(adapter);
+
+    expect(adapter.getValue()).toBe('hello world');
+    const content = parent.querySelector('.cm-content');
+    content?.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    }));
+    expect(adapter.getValue()).toBe('hello');
   });
 });

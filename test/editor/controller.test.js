@@ -104,8 +104,34 @@ describe('createEditorController', () => {
 
     expect(createAdapter).toHaveBeenCalledTimes(1);
     expect(/** @type {any[]} */ (createAdapter.mock.calls)[0][0].value).toBe('hello world');
+    expect(/** @type {any[]} */ (createAdapter.mock.calls)[0][0].historyEdits).toEqual([
+      { fromValue: '', toValue: 'hello' },
+      { fromValue: 'hello', toValue: 'hello world' },
+    ]);
     expect(onChange).toHaveBeenCalledWith('hello');
     expect(onChange).toHaveBeenCalledWith('hello world');
+  });
+
+  it('resets pending pre-upgrade history after programmatic setValue', async () => {
+    const { textarea, loader, create } = setup({ value: 'start' });
+    const controller = create();
+    const adapter = makeAdapter();
+    const createAdapter = vi.fn(() => adapter);
+    loader.mockReturnValue(Promise.resolve({ createCodeMirrorAdapter: createAdapter }));
+
+    textarea.value = 'start typed';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    controller.setValue('replaced');
+    textarea.value = 'replaced typed';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    await flush();
+
+    expect(createAdapter).toHaveBeenCalledTimes(1);
+    expect(/** @type {any[]} */ (createAdapter.mock.calls)[0][0].historyEdits).toEqual([
+      { fromValue: 'replaced', toValue: 'replaced typed' },
+    ]);
   });
 
   it('mounts with the latest selection/scroll and restores focus only when the textarea had focus', async () => {
