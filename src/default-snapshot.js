@@ -1,3 +1,57 @@
+export const SNAPSHOT_TEMPLATE_IDS = {
+  light: 'default-preview-light',
+  dark: 'default-preview-dark',
+};
+
+/**
+ * Resolve the snapshot `<template>` for a theme.
+ * @param {'light' | 'dark' | string} theme
+ * @param {Document} [doc]
+ * @returns {HTMLTemplateElement | null}
+ */
+export function getDefaultSnapshotTemplate(theme, doc = document) {
+  if (!doc || typeof doc.getElementById !== 'function') return null;
+  const id = theme === 'dark' ? SNAPSHOT_TEMPLATE_IDS.dark : SNAPSHOT_TEMPLATE_IDS.light;
+  const template = /** @type {HTMLElement | null} */ (doc.getElementById(id));
+  if (!template || template.tagName !== 'TEMPLATE') return null;
+  return /** @type {HTMLTemplateElement} */ (template);
+}
+
+/**
+ * Replace the preview output with the cloned snapshot template for a theme.
+ * @param {any} output
+ * @param {'light' | 'dark' | string} theme
+ * @param {Document} [doc]
+ * @returns {boolean} false when the template is missing or empty
+ */
+export function activateDefaultSnapshot(output, theme, doc = document) {
+  if (!output || typeof output.replaceChildren !== 'function') return false;
+  const template = getDefaultSnapshotTemplate(theme, doc);
+  if (!template || template.content.childNodes.length === 0) return false;
+  output.replaceChildren(template.content.cloneNode(true));
+  output.dataset.snapshot = 'default';
+  return true;
+}
+
+/**
+ * Remove the snapshot marker without touching the output children.
+ * @param {any} output
+ * @returns {void}
+ */
+export function clearDefaultSnapshot(output) {
+  if (output && typeof output.removeAttribute === 'function') {
+    output.removeAttribute('data-snapshot');
+  }
+}
+
+/**
+ * @param {any} output
+ * @returns {boolean}
+ */
+export function isDefaultSnapshotActive(output) {
+  return Boolean(output && output.dataset && output.dataset.snapshot === 'default');
+}
+
 /**
  * Snapshot Mermaid cache key shared by prerendered DOM capture and runtime reuse.
  * @param {string} theme

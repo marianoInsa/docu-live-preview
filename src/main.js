@@ -25,7 +25,13 @@ import { applyTheme, isPreviewDark } from './theme-runtime.js';
 import { createEditorController } from './editor/controller.js';
 import { renderMermaid } from './engine/mermaid-renderer.js';
 import { ensureMathStyles } from './engine/math-styles.js';
-import { captureMermaidSnapshots, getSnapshotMermaidSvg } from './default-snapshot.js';
+import {
+    activateDefaultSnapshot,
+    captureMermaidSnapshots,
+    clearDefaultSnapshot,
+    getSnapshotMermaidSvg,
+    isDefaultSnapshotActive,
+} from './default-snapshot.js';
 import { scheduleAnalytics } from './analytics.js';
 import { DEFAULT_INPUT } from './sample-document.js';
 
@@ -83,6 +89,8 @@ const init = async () => {
     let browserEnginePromise = null;
     /** @type {Map<string, string>} */
     const mermaidSnapshotCache = new Map();
+    /** @type {'light' | 'dark' | null} */
+    let activeSnapshotTheme = null;
     const ensureMathStylesSafely = () => ensureMathStyles().catch(() => {});
     const loadPreviewRuntime = () => {
         if (!previewRuntimePromise) {
@@ -246,6 +254,10 @@ const init = async () => {
     const getMermaidTheme = () => {
         return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default';
     };
+
+    // Template theme ('light' | 'dark') for the snapshot, distinct from the
+    // Mermaid render theme ('default' | 'dark') used by the cache keys.
+    const getSnapshotTheme = () => (isPreviewDark() ? 'dark' : 'light');
 
     const cleanupMermaidStray = (renderId) => {
         const tempDiv = document.getElementById(`d${renderId}`);
@@ -835,8 +847,32 @@ const init = async () => {
             previewApplied: false,
             syncPreviewAttempted: false,
             previewCancelled: false,
+            snapshotActive: false,
         };
         currentState = state;
+
+        // Untouched default document reuses the prerendered snapshot instead of
+        // compiling: no engine, KaTeX JS, Mermaid, CodeMirror or lint load here.
+        if (!githubMode && text === DEFAULT_INPUT) {
+            const output = document.querySelector('#output');
+            if (output) {
+                const theme = getSnapshotTheme();
+                if (!isDefaultSnapshotActive(output) || activeSnapshotTheme !== theme) {
+                    activateDefaultSnapshot(output, theme);
+                }
+                captureMermaidSnapshots(mermaidSnapshotCache, output, getMermaidTheme());
+                enhancePreview();
+                activeSnapshotTheme = theme;
+            }
+            state.previewApplied = true;
+            state.snapshotActive = true;
+            if (showProblems) {
+                scheduleValidationForState(state, { immediate: immediateValidation });
+            }
+            return;
+        }
+        clearDefaultSnapshot(document.querySelector('#output'));
+        activeSnapshotTheme = null;
 
         if (workersEnabled && text.length > SYNC_RENDER_MAX_CHARS) {
             const delay = Math.min(400, Math.max(16, Math.round(lastCompileMs / 2)));
@@ -1185,7 +1221,19 @@ const init = async () => {
             applyTheme(checked);
             saveThemeSettings(checked);
             if (editor) editor.setTheme(checked);
-            renderMermaidDiagrams().catch(() => {});
+            if (currentState && currentState.snapshotActive) {
+                // Swap the snapshot template for the new theme without loading
+                // the Mermaid runtime; the prerendered SVG ships in the template.
+                const theme = checked ? 'dark' : 'light';
+                const output = document.querySelector('#output');
+                if (output && activateDefaultSnapshot(output, theme)) {
+                    captureMermaidSnapshots(mermaidSnapshotCache, output, getMermaidTheme());
+                    enhancePreview();
+                    activeSnapshotTheme = theme;
+                }
+            } else {
+                renderMermaidDiagrams().catch(() => {});
+            }
         });
     };
 
@@ -1596,12 +1644,22 @@ const init = async () => {
 
     const withLightPreview = async (task) => {
         const wasDark = isPreviewDark();
+        const output = document.querySelector('#output');
+        const snapshotActive = Boolean(output && isDefaultSnapshotActive(output));
+        await ensureMathStylesSafely();
         if (wasDark) {
             applyTheme(false);
         }
-        try {
-            await ensureMathStylesSafely();
+        if (snapshotActive && output) {
+            // The prerendered light template already contains KaTeX and the
+            // Mermaid SVG; no runtime render is needed for export.
+            activateDefaultSnapshot(output, 'light');
+            captureMermaidSnapshots(mermaidSnapshotCache, output, 'default');
+            enhancePreview();
+        } else {
             await renderMermaidDiagrams('default');
+        }
+        try {
             try {
                 await document.fonts?.ready;
             } catch {
@@ -1609,7 +1667,14 @@ const init = async () => {
             }
             return await task();
         } finally {
-            if (wasDark) {
+            if (snapshotActive && output) {
+                const theme = wasDark ? 'dark' : 'light';
+                if (wasDark) applyTheme(true);
+                activateDefaultSnapshot(output, theme);
+                captureMermaidSnapshots(mermaidSnapshotCache, output, wasDark ? 'dark' : 'default');
+                enhancePreview();
+                activeSnapshotTheme = theme;
+            } else if (wasDark) {
                 applyTheme(true);
                 try {
                     await renderMermaidDiagrams('dark');
@@ -1986,7 +2051,15 @@ const init = async () => {
     setupInternalLinks();
     setupKeyboardShortcuts();
     setupHashRouting();
-    captureMermaidSnapshots(mermaidSnapshotCache, document.querySelector('#output'), getMermaidTheme());
+    // Inline boot already cloned the snapshot for a fresh default context:
+    // capture its Mermaid cache and hydrate copy buttons before first paint,
+    // then let loadInitialDocument reuse it without compiling.
+    const bootOutput = document.querySelector('#output');
+    if (bootOutput && isDefaultSnapshotActive(bootOutput)) {
+        activeSnapshotTheme = getSnapshotTheme();
+        captureMermaidSnapshots(mermaidSnapshotCache, bootOutput, getMermaidTheme());
+        enhancePreview();
+    }
     loadInitialDocument();
     requestAnimationFrame(() => {
         setTimeout(() => {

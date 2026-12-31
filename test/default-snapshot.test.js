@@ -1,9 +1,92 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  SNAPSHOT_TEMPLATE_IDS,
+  activateDefaultSnapshot,
   captureMermaidSnapshots,
+  clearDefaultSnapshot,
+  getDefaultSnapshotTemplate,
   getSnapshotMermaidSvg,
+  isDefaultSnapshotActive,
   mermaidSnapshotKey,
 } from '../src/default-snapshot.js';
+
+describe('default snapshot templates', () => {
+  /** @type {Document} */
+  let doc;
+  beforeEach(() => {
+    doc = /** @type {any} */ (document.implementation.createHTMLDocument('test'));
+    const light = doc.createElement('template');
+    light.id = 'default-preview-light';
+    light.content.appendChild(doc.createElement('h1'));
+    const dark = doc.createElement('template');
+    dark.id = 'default-preview-dark';
+    dark.content.appendChild(doc.createElement('h2'));
+    doc.body.append(light, dark);
+  });
+
+  it('exposes the light and dark template ids', () => {
+    expect(SNAPSHOT_TEMPLATE_IDS).toEqual({ light: 'default-preview-light', dark: 'default-preview-dark' });
+  });
+
+  it('resolves the matching template for a theme', () => {
+    expect(getDefaultSnapshotTemplate('light', doc).id).toBe('default-preview-light');
+    expect(getDefaultSnapshotTemplate('dark', doc).id).toBe('default-preview-dark');
+    expect(getDefaultSnapshotTemplate('banana', doc).id).toBe('default-preview-light');
+  });
+
+  it('returns null when the template is missing or is not a template element', () => {
+    expect(getDefaultSnapshotTemplate('dark', document.implementation.createHTMLDocument('empty'))).toBeNull();
+    doc.getElementById('default-preview-dark').remove();
+    expect(getDefaultSnapshotTemplate('dark', doc)).toBeNull();
+    const div = doc.createElement('div');
+    div.id = 'default-preview-dark';
+    doc.body.replaceChild(div, doc.getElementById('default-preview-light'));
+    expect(getDefaultSnapshotTemplate('dark', doc)).toBeNull();
+  });
+
+  it('activates a template by replacing output children and setting the dataset marker', () => {
+    const output = doc.createElement('div');
+    output.innerHTML = '<p>stale</p>';
+    const activated = activateDefaultSnapshot(output, 'dark', doc);
+
+    expect(activated).toBe(true);
+    expect(output.dataset.snapshot).toBe('default');
+    expect(output.querySelector('h2')).not.toBeNull();
+    expect(output.querySelector('h1')).toBeNull();
+    expect(isDefaultSnapshotActive(output)).toBe(true);
+  });
+
+  it('returns false and leaves the output untouched when the template is missing or empty', () => {
+    const output = doc.createElement('div');
+    output.innerHTML = '<p>keep</p>';
+
+    expect(activateDefaultSnapshot(output, 'dark', document.implementation.createHTMLDocument('empty'))).toBe(false);
+    expect(output.innerHTML).toBe('<p>keep</p>');
+    expect(output.dataset.snapshot).toBeUndefined();
+
+    const empty = doc.createElement('template');
+    empty.id = 'default-preview-dark';
+    doc.getElementById('default-preview-dark').replaceWith(empty);
+    expect(activateDefaultSnapshot(output, 'dark', doc)).toBe(false);
+    expect(output.dataset.snapshot).toBeUndefined();
+  });
+
+  it('clear removes only the dataset marker, never the children', () => {
+    const output = doc.createElement('div');
+    output.innerHTML = '<p>content</p>';
+    output.dataset.snapshot = 'default';
+
+    clearDefaultSnapshot(output);
+
+    expect(output.dataset.snapshot).toBeUndefined();
+    expect(output.innerHTML).toBe('<p>content</p>');
+    expect(isDefaultSnapshotActive(output)).toBe(false);
+  });
+
+  it('isDefaultSnapshotActive tolerates null', () => {
+    expect(isDefaultSnapshotActive(null)).toBe(false);
+  });
+});
 
 describe('mermaid snapshot cache', () => {
   it('captures prerendered SVG keyed by rendered theme and source', () => {
@@ -18,6 +101,17 @@ describe('mermaid snapshot cache', () => {
     expect(getSnapshotMermaidSvg(cache, 'graph TD', 'default')).toBe('<svg><g id="diagram"></g></svg>');
     expect(getSnapshotMermaidSvg(cache, 'graph TD', 'dark')).toBeNull();
     expect(getSnapshotMermaidSvg(cache, 'graph LR', 'default')).toBeNull();
+  });
+
+  it('uses the resolved rendered theme as the cache key per theme', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<pre class="mermaid" data-mermaid-prerendered="true" data-mermaid-source="graph TD"><svg></svg></pre>';
+    const cache = new Map();
+
+    captureMermaidSnapshots(cache, root, 'dark');
+
+    expect(cache.get('dark\u0000graph TD')).toBe('<svg></svg>');
+    expect(cache.get('default\u0000graph TD')).toBeUndefined();
   });
 
   it('skips elements that were not prerendered or have no SVG', () => {
