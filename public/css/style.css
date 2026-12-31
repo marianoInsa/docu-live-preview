@@ -626,6 +626,10 @@ header a:focus-visible {
   min-width: 0;
 }
 
+#output [id] {
+  scroll-margin-block-start: 8px;
+}
+
 #output.markdown-body {
   background-color: transparent;
 }
@@ -633,6 +637,30 @@ header a:focus-visible {
 #output.long-preview > * {
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
+}
+
+#output.long-preview > h1,
+#output.long-preview > h2,
+#output.long-preview > h3,
+#output.long-preview > h4,
+#output.long-preview > h5,
+#output.long-preview > h6 {
+  contain-intrinsic-size: auto 40px;
+}
+
+#output.long-preview > p,
+#output.long-preview > ul,
+#output.long-preview > ol,
+#output.long-preview > blockquote {
+  contain-intrinsic-size: auto 48px;
+}
+
+#output.long-preview > pre,
+#output.long-preview > table,
+#output.long-preview > .math-block,
+#output.long-preview > .mermaid,
+#output.long-preview > .markdown-alert {
+  contain-intrinsic-size: auto 240px;
 }
 
 #output.long-preview.exporting > * {

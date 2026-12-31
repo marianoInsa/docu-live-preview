@@ -10,6 +10,8 @@ import {
     reconcilePreviewBlocks,
 } from './preview-dom.js';
 import { blockCacheKey, createLatestWorkerTask } from './preview-runtime.js';
+import { createBlockCache } from './block-cache.js';
+import { yieldToMain } from './yield.js';
 import {
     getDocumentTitle,
     sanitizeFilename,
@@ -52,7 +54,7 @@ const LINT_DELAY_MS = 200;
 const LINT_MAX_CHARS = 100000; // shortcut: oversized documents stay explicitly incomplete until the lint budget changes
 const MERMAID_DELAY_MS = 150;
 const BLOCK_SLICE_MS = 8;
-const BLOCK_CACHE_LIMIT = 5000;
+const MAX_SNAPSHOT_CACHE_ENTRIES = 32;
 const SYNC_RENDER_MAX_CHARS = 2000;
 const LONG_PREVIEW_CHARS = 20000;
 
@@ -72,6 +74,12 @@ const init = async () => {
     let isScrolling = false;
     let scrollGuardRaf = null;
     let scrollGuardTimer = null;
+    let scrollSyncRaf = null;
+    /** @type {{ target: 'editor' | 'preview', ratio: number } | null} */
+    let pendingScrollSync = null;
+    let previewScrollMax = 0;
+    let editorScrollMax = 0;
+    let editorScrollTop = 0;
     let headingScrollToken = 0;
     let headingScrollRaf = null;
     let mermaidRenderTimer = null;
@@ -85,12 +93,18 @@ const init = async () => {
     let workersEnabled = typeof Worker !== 'undefined';
     let compileTask = null;
     let lintTask = null;
-    const blockCache = new Map();
+    const blockCache = createBlockCache();
     let exportInProgress = false;
     let previewRuntimePromise = null;
     let browserEnginePromise = null;
     /** @type {Map<string, string>} */
     const mermaidSnapshotCache = new Map();
+    const captureSnapshots = (root, theme) => {
+        captureMermaidSnapshots(mermaidSnapshotCache, root, theme);
+        while (mermaidSnapshotCache.size > MAX_SNAPSHOT_CACHE_ENTRIES) {
+            mermaidSnapshotCache.delete(mermaidSnapshotCache.keys().next().value);
+        }
+    };
     /** @type {'light' | 'dark' | null} */
     let activeSnapshotTheme = null;
     const ensureMathStylesSafely = () => ensureMathStyles().catch(() => {});
@@ -273,7 +287,7 @@ const init = async () => {
         if (!outputElement) {
             return;
         }
-        captureMermaidSnapshots(mermaidSnapshotCache, outputElement, theme);
+        captureSnapshots(outputElement, theme);
         const pendingElements = () => /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')))
             .filter((element) => force || element.dataset.mermaidRenderedTheme !== theme);
         if (pendingElements().length === 0) {
@@ -366,25 +380,42 @@ const init = async () => {
         for (const pre of preBlocks) {
             if (pre.classList.contains('mermaid')) continue;
             if (pre.querySelector('.code-copy-button')) continue;
-            const codeElement = pre.querySelector('code');
-            const codeText = (codeElement || pre).textContent || '';
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'code-copy-button';
             button.setAttribute('aria-label', 'Copy code');
             button.textContent = 'Copy';
-            button.addEventListener('click', async (event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                try {
-                    await copyTextToClipboard(codeText);
-                    flashButtonLabel(button, 'Copied!', 1200, 'copied');
-                } catch {
-                    flashButtonLabel(button, 'Failed', 1200);
-                }
-            });
             pre.appendChild(button);
         }
+    };
+
+    const setupPreviewCodeCopy = () => {
+        const output = document.querySelector('#output');
+        if (!output) return;
+        output.addEventListener('click', async (event) => {
+            const target = /** @type {Element | null} */ (event.target);
+            const button = target && typeof target.closest === 'function'
+                ? target.closest('.code-copy-button')
+                : null;
+            if (!button || !output.contains(button)) return;
+            const pre = button.closest('pre');
+            if (!pre) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const codeElement = pre.querySelector('code');
+            const codeText = codeElement
+                ? (codeElement.textContent || '')
+                : Array.from(pre.childNodes)
+                    .filter((node) => node !== button)
+                    .map((node) => node.textContent || '')
+                    .join('');
+            try {
+                await copyTextToClipboard(codeText);
+                flashButtonLabel(/** @type {HTMLElement} */ (button), 'Copied!', 1200, 'copied');
+            } catch {
+                flashButtonLabel(/** @type {HTMLElement} */ (button), 'Failed', 1200);
+            }
+        });
     };
 
     const applyPreviewHtml = (html) => {
@@ -392,6 +423,7 @@ const init = async () => {
         if (!output) return;
         const { changed } = reconcilePreviewBlocks(output, html);
         if (changed.length > 0) enhancePreview(changed);
+        refreshScrollMetrics();
         scheduleMermaidRender();
         if (pendingHeading) {
             const headingId = pendingHeading;
@@ -400,33 +432,15 @@ const init = async () => {
         }
     };
 
-    const getCachedBlock = (rawHtml) => {
-        if (!blockCache.has(rawHtml)) return null;
-        const sanitized = blockCache.get(rawHtml);
-        blockCache.delete(rawHtml);
-        blockCache.set(rawHtml, sanitized);
-        return sanitized;
-    };
-
-    const cacheBlock = (rawHtml, sanitized) => {
-        if (blockCache.has(rawHtml)) blockCache.delete(rawHtml);
-        blockCache.set(rawHtml, sanitized);
-        if (blockCache.size > BLOCK_CACHE_LIMIT) {
-            blockCache.delete(blockCache.keys().next().value);
-        }
-    };
-
-    const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
-
     const resolveCompiledBlock = (block, headingIds, oldByKey, occurrences, doc, runtime) => {
         const cacheKey = blockCacheKey(block.rawHtml, headingIds);
-        let sanitized = getCachedBlock(cacheKey);
+        let sanitized = blockCache.get(cacheKey);
         if (sanitized === null) {
             sanitized = runtime.sanitizeCompiledHtml(
                 { rawHtml: block.rawHtml, headingIds },
                 { adapter: runtime.adapter },
             );
-            cacheBlock(cacheKey, sanitized);
+            blockCache.set(cacheKey, sanitized);
         }
         const occurrence = occurrences.get(sanitized) || 0;
         occurrences.set(sanitized, occurrence + 1);
@@ -444,6 +458,7 @@ const init = async () => {
         output.classList.toggle('long-preview', isLongPreview);
         applyPreviewBlocks(output, desired);
         if (changedNodes.length > 0) enhancePreview(changedNodes);
+        refreshScrollMetrics();
         scheduleMermaidRender();
         if (pendingHeading) {
             const headingId = pendingHeading;
@@ -859,8 +874,9 @@ const init = async () => {
             const output = document.querySelector('#output');
             const theme = getSnapshotTheme();
             if (output && ensureDefaultSnapshot(output, theme, activeSnapshotTheme)) {
-                captureMermaidSnapshots(mermaidSnapshotCache, output, getMermaidTheme());
+                captureSnapshots(output, getMermaidTheme());
                 enhancePreview();
+                refreshScrollMetrics();
                 activeSnapshotTheme = theme;
                 state.previewApplied = true;
                 state.snapshotActive = true;
@@ -900,6 +916,18 @@ const init = async () => {
 
     // ----- scroll sync + headings -----
 
+    const refreshScrollMetrics = () => {
+        const preview = document.querySelector('#preview');
+        if (preview) {
+            previewScrollMax = Math.max(0, preview.scrollHeight - preview.clientHeight);
+        }
+        if (editor) {
+            const metrics = editor.getScrollMetrics();
+            editorScrollMax = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+            editorScrollTop = metrics.scrollTop;
+        }
+    };
+
     const holdScrollGuard = () => {
         isScrolling = true;
         if (scrollGuardTimer) clearTimeout(scrollGuardTimer);
@@ -938,49 +966,68 @@ const init = async () => {
         const output = document.querySelector('#output');
         const target = findOutputElementById(id);
         if (!preview || !target) return false;
-        if (!output || !output.classList.contains('long-preview')) {
-            const previewRect = preview.getBoundingClientRect();
-            const targetRect = target.getBoundingClientRect();
-            const top = preview.scrollTop + (targetRect.top - previewRect.top) - 8;
-            preview.scrollTo({ top: Math.max(0, top), behavior });
-            return true;
-        }
-        target.scrollIntoView({ block: 'start', behavior: 'auto' });
-        const initialDelta = target.getBoundingClientRect().top - preview.getBoundingClientRect().top - 8;
-        preview.scrollTop = Math.max(0, preview.scrollTop + initialDelta);
+        target.scrollIntoView({ block: 'start', behavior });
+        if (!output || !output.classList.contains('long-preview')) return true;
         const token = headingScrollToken;
-        let frames = 0;
-        let stableFrames = 0;
-        const settle = () => {
+        headingScrollRaf = requestAnimationFrame(() => {
             headingScrollRaf = null;
             if (token !== headingScrollToken || !target.isConnected) return;
-            frames += 1;
             const delta = target.getBoundingClientRect().top - preview.getBoundingClientRect().top - 8;
-            if (Math.abs(delta) <= 2) {
-                stableFrames += 1;
-                if (stableFrames >= 2 || frames >= 12) return;
-                headingScrollRaf = requestAnimationFrame(settle);
-                return;
-            }
-            stableFrames = 0;
+            if (Math.abs(delta) <= 2) return;
             const maxTop = Math.max(0, preview.scrollHeight - preview.clientHeight);
             const nextTop = Math.min(maxTop, Math.max(0, preview.scrollTop + delta));
-            if (Math.abs(nextTop - preview.scrollTop) >= 1) {
-                preview.scrollTop = nextTop;
-            }
-            if (frames < 12) {
-                headingScrollRaf = requestAnimationFrame(settle);
-            }
-        };
-        headingScrollRaf = requestAnimationFrame(settle);
+            if (Math.abs(nextTop - preview.scrollTop) >= 1) preview.scrollTop = nextTop;
+        });
         return true;
+    };
+
+    const cancelScrollSync = () => {
+        if (scrollSyncRaf !== null) {
+            cancelAnimationFrame(scrollSyncRaf);
+            scrollSyncRaf = null;
+        }
+        pendingScrollSync = null;
+    };
+
+    const scheduleScrollSync = (target, ratio) => {
+        pendingScrollSync = { target, ratio };
+        if (scrollSyncRaf !== null) return;
+        scrollSyncRaf = requestAnimationFrame(() => {
+            scrollSyncRaf = null;
+            const pending = pendingScrollSync;
+            pendingScrollSync = null;
+            if (!pending) return;
+            if (pending.target === 'editor') {
+                if (editor) editor.setScrollTop(pending.ratio * editorScrollMax);
+                return;
+            }
+            const preview = document.querySelector('#preview');
+            if (preview) preview.scrollTop = pending.ratio * previewScrollMax;
+        });
     };
 
     const scrollBothTop = () => {
         cancelHeadingScroll();
+        cancelScrollSync();
         const preview = document.querySelector('#preview');
         if (preview) preview.scrollTop = 0;
         if (editor) editor.scrollToStart();
+        editorScrollTop = 0;
+    };
+
+    const setupScrollMetricsObserver = () => {
+        refreshScrollMetrics();
+        if (typeof ResizeObserver === 'function') {
+            const observer = new ResizeObserver(() => refreshScrollMetrics());
+            for (const selector of ['#editor', '#preview', '#preview-wrapper']) {
+                const element = document.querySelector(selector);
+                if (element) observer.observe(element);
+            }
+        }
+        const fonts = document.fonts;
+        if (fonts && fonts.ready && typeof fonts.ready.then === 'function') {
+            fonts.ready.then(() => refreshScrollMetrics()).catch(() => {});
+        }
     };
 
     const setupPreviewScrollSync = () => {
@@ -988,16 +1035,10 @@ const init = async () => {
         if (!preview) return;
         preview.addEventListener('scroll', () => {
             if (!scrollBarSync || isScrolling || !editor) return;
-            const previewMax = preview.scrollHeight - preview.clientHeight;
-            if (!(previewMax > 0)) return;
-            const metrics = editor.getScrollMetrics();
-            const editorMax = metrics.scrollHeight - metrics.clientHeight;
-            if (!(editorMax > 0)) return;
-            const ratio = Math.min(1, Math.max(0, preview.scrollTop / previewMax));
+            if (!(previewScrollMax > 0) || !(editorScrollMax > 0)) return;
+            const ratio = Math.min(1, Math.max(0, preview.scrollTop / previewScrollMax));
             holdScrollGuard();
-            requestAnimationFrame(() => {
-                if (editor) editor.setScrollTop(ratio * editorMax);
-            });
+            scheduleScrollSync('editor', ratio);
         });
     };
 
@@ -1226,6 +1267,7 @@ const init = async () => {
             const checked = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
             themeRevision += 1;
             applyTheme(checked);
+            refreshScrollMetrics();
             saveThemeSettings(checked);
             if (editor) editor.setTheme(checked);
             if (currentState && currentState.snapshotActive) {
@@ -1234,8 +1276,9 @@ const init = async () => {
                 const theme = checked ? 'dark' : 'light';
                 const output = document.querySelector('#output');
                 if (output && activateDefaultSnapshot(output, theme)) {
-                    captureMermaidSnapshots(mermaidSnapshotCache, output, getMermaidTheme());
+                    captureSnapshots(output, getMermaidTheme());
                     enhancePreview();
+                    refreshScrollMetrics();
                     activeSnapshotTheme = theme;
                     return;
                 }
@@ -1244,6 +1287,7 @@ const init = async () => {
                 currentState.snapshotActive = false;
                 clearDefaultSnapshot(output);
                 activeSnapshotTheme = null;
+                refreshScrollMetrics();
             }
             renderMermaidDiagrams().catch(() => {});
         });
@@ -1682,7 +1726,7 @@ const init = async () => {
                 // The prerendered light template already contains KaTeX and the
                 // Mermaid SVG; no runtime render is needed for export.
                 if (activateDefaultSnapshot(output, 'light')) {
-                    captureMermaidSnapshots(mermaidSnapshotCache, output, 'default');
+                    captureSnapshots(output, 'default');
                     enhancePreview();
                     activeSnapshotTheme = 'light';
                 } else {
@@ -1712,7 +1756,7 @@ const init = async () => {
                     // not change during export.
                     const theme = startSnapshotTheme || (wasDark ? 'dark' : 'light');
                     if (activateDefaultSnapshot(output, theme)) {
-                        captureMermaidSnapshots(mermaidSnapshotCache, output, wasDark ? 'dark' : 'default');
+                        captureSnapshots(output, wasDark ? 'dark' : 'default');
                         enhancePreview();
                         activeSnapshotTheme = theme;
                         if (currentState) currentState.snapshotActive = true;
@@ -1729,6 +1773,7 @@ const init = async () => {
                     }
                 }
             }
+            refreshScrollMetrics();
         }
     };
 
@@ -2032,6 +2077,58 @@ const init = async () => {
         loadDoc(doc, { updateHash: true });
     };
 
+    // ----- page lifecycle -----
+
+    const cancelScheduledWork = () => {
+        if (mermaidRenderTimer) {
+            clearTimeout(mermaidRenderTimer);
+            mermaidRenderTimer = null;
+        }
+        if (lintTimer) {
+            clearTimeout(lintTimer);
+            lintTimer = null;
+        }
+        if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+        }
+        if (scrollGuardTimer) {
+            clearTimeout(scrollGuardTimer);
+            scrollGuardTimer = null;
+        }
+        if (scrollGuardRaf) {
+            cancelAnimationFrame(scrollGuardRaf);
+            scrollGuardRaf = null;
+        }
+        isScrolling = false;
+        cancelHeadingScroll();
+        cancelScrollSync();
+    };
+
+    const setupPageLifecycle = () => {
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'hidden') return;
+            cancelScheduledWork();
+            compileTask?.terminateIdleWorker();
+            if (lintTask) {
+                lintTask.dispose();
+                lintTask = null;
+            }
+        });
+        window.addEventListener('pagehide', () => {
+            cancelScheduledWork();
+            if (compileTask) {
+                compileTask.dispose();
+                compileTask = null;
+            }
+            if (lintTask) {
+                lintTask.dispose();
+                lintTask = null;
+            }
+            mermaidSnapshotCache.clear();
+        });
+    };
+
     // ----- entry point -----
 
     const editorInput = /** @type {HTMLTextAreaElement | null} */ (document.querySelector('#editor-input'));
@@ -2057,20 +2154,19 @@ const init = async () => {
         },
         onScroll: () => {
             if (!scrollBarSync || isScrolling) return;
-            const preview = document.querySelector('#preview');
-            if (!preview) return;
-            const metrics = editor ? editor.getScrollMetrics() : null;
-            if (!metrics) return;
-            const editorMax = metrics.scrollHeight - metrics.clientHeight;
-            const previewMax = preview.scrollHeight - preview.clientHeight;
-            if (!(editorMax > 0) || !(previewMax > 0)) return;
-            const ratio = Math.min(1, Math.max(0, metrics.scrollTop / editorMax));
-            holdScrollGuard();
-            requestAnimationFrame(() => {
-                preview.scrollTop = ratio * previewMax;
-            });
+            if (!(editorScrollMax > 0) || !(previewScrollMax > 0)) return;
+            const ratio = Math.min(1, Math.max(0, editorScrollTop / editorScrollMax));
+            scheduleScrollSync('preview', ratio);
         },
     });
+    if (editorContainer) {
+        editorContainer.addEventListener('scroll', (event) => {
+            const target = /** @type {HTMLElement | null} */ (event.target);
+            if (target && typeof target.scrollTop === 'number') {
+                editorScrollTop = target.scrollTop;
+            }
+        }, true);
+    }
 
     initThemeToggle(loadThemeSettings());
     initScrollBarSync(loadSetting(STORAGE_KEYS.scroll, false));
@@ -2082,6 +2178,8 @@ const init = async () => {
         editor.upgrade();
     }
     setupPreviewScrollSync();
+    setupScrollMetricsObserver();
+    setupPageLifecycle();
     setupOpenButton();
     setupHtmlToMarkdownButton();
     setupResetButton();
@@ -2096,6 +2194,7 @@ const init = async () => {
     setupNewDocumentButton();
     setupDivider();
     setupInternalLinks();
+    setupPreviewCodeCopy();
     setupKeyboardShortcuts();
     setupHashRouting();
     // Inline boot already cloned the snapshot for a fresh default context:
@@ -2104,10 +2203,11 @@ const init = async () => {
     const bootOutput = document.querySelector('#output');
     if (bootOutput && isDefaultSnapshotActive(bootOutput)) {
         activeSnapshotTheme = getSnapshotTheme();
-        captureMermaidSnapshots(mermaidSnapshotCache, bootOutput, getMermaidTheme());
+        captureSnapshots(bootOutput, getMermaidTheme());
         enhancePreview();
     }
     loadInitialDocument();
+    refreshScrollMetrics();
     requestAnimationFrame(() => {
         setTimeout(() => {
             ensureMathStyles().catch(() => {});
