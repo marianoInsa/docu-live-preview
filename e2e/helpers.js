@@ -3,7 +3,7 @@ import fs from 'node:fs';
 export const BASE_URL = 'http://127.0.0.1:4173';
 
 // Google Analytics is optional and may fail offline; never assert on it.
-const IGNORED_CONSOLE = /(?:google-analytics|googletagmanager|gtag|ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|CONNECTION_REFUSED|FAILED))/i;
+const IGNORED_CONSOLE = /(?:google-analytics|googletagmanager|gtag|ERR_(?:INTERNET_DISCONNECTED|NETWORK_CHANGED|NAME_NOT_RESOLVED|CONNECTION_REFUSED|FAILED))/i;
 const IGNORED_CONSOLE_URL = /(?:google-analytics|googletagmanager)/i;
 
 export const normalizeEol = (value) => String(value).replace(/\r\n/g, '\n');
