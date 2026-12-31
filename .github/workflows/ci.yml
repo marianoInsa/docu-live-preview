@@ -86,8 +86,8 @@ jobs:
             sleep 1
           done
           index_html=$(curl -fsS http://127.0.0.1:8080/)
-          echo "$index_html" | grep -q "<title>Docu Live Preview</title>"
-          ! echo "$index_html" | grep -q "commit-hash"
+          [[ "$index_html" == *"<title>Docu Live Preview</title>"* ]]
+          [[ "$index_html" != *"commit-hash"* ]]
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/some/route)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/css/style.css)" = "200"
       - name: Stop container
