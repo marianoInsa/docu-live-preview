@@ -28,6 +28,7 @@ import { createTextareaAdapter } from './textarea-adapter.js';
  *   initialValue?: string,
  *   onChange?: (value: string) => void,
  *   onScroll?: () => void,
+ *   onUpgrade?: () => void,
  *   loadCodeMirror?: () => Promise<{ createCodeMirrorAdapter: (options: object) => any }>,
  * }} options
  * @returns {EditorHandle}
@@ -38,6 +39,7 @@ export function createEditorController({
   initialValue = '',
   onChange = () => {},
   onScroll = () => {},
+  onUpgrade = () => {},
   loadCodeMirror = () => import('./codemirror-adapter.js'),
 }) {
   /** @type {any} */
@@ -137,6 +139,11 @@ export function createEditorController({
     adapter = cmAdapter;
     upgraded = true;
     upgradePromise = null;
+    try {
+      onUpgrade();
+    } catch {
+      // Layout refresh after upgrade is best effort.
+    }
     if (hadFocus) adapter.focus();
   };
 

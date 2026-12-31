@@ -31,7 +31,7 @@ function makeAdapter(overrides = {}) {
   return adapter;
 }
 
-function setup({ value = '' } = {}) {
+function setup({ value = '', onUpgrade = vi.fn() } = {}) {
   const container = document.createElement('div');
   const textarea = document.createElement('textarea');
   textarea.id = 'editor-input';
@@ -48,6 +48,7 @@ function setup({ value = '' } = {}) {
     initialValue: value,
     onChange,
     onScroll,
+    onUpgrade,
     loadCodeMirror: () => loader(),
   };
 
@@ -57,7 +58,7 @@ function setup({ value = '' } = {}) {
     return controller;
   };
 
-  return { container, textarea, loader, onChange, onScroll, create, getController: () => controller };
+  return { container, textarea, loader, onChange, onScroll, onUpgrade, create, getController: () => controller };
 }
 
 describe('createEditorController', () => {
@@ -134,6 +135,19 @@ describe('createEditorController', () => {
     expect(adapter.focus).toHaveBeenCalledTimes(1);
     expect(textarea.isConnected).toBe(false);
     expect(controller.isUpgraded()).toBe(true);
+  });
+
+  it('notifies onUpgrade after swapping in the adapter', async () => {
+    const { textarea, loader, onUpgrade, create } = setup({ value: 'abc' });
+    create();
+    const adapter = makeAdapter();
+    loader.mockReturnValue(Promise.resolve({ createCodeMirrorAdapter: () => adapter }));
+
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    await flush();
+
+    expect(onUpgrade).toHaveBeenCalledTimes(1);
+    expect(onUpgrade.mock.contexts[0]).toBeUndefined();
   });
 
   it('does not restore focus when the textarea was not focused', async () => {

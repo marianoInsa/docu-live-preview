@@ -52,7 +52,7 @@ test('stale large-document preview and validation cannot overwrite a newer edit'
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Control+V');
 
-  await expect(page.locator('#output h1')).toHaveText('Newest', { timeout: 15000 });
+  await expect(page.locator('#output').getByRole('heading', { name: 'Newest', level: 1 })).toBeVisible({ timeout: 15000 });
   await expect(page.locator('#validation-status')).toHaveText('1 problem', { timeout: 15000 });
   await expect(page.locator('#output')).not.toContainText(large.sentinel);
 

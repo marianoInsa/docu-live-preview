@@ -37,7 +37,7 @@ test('types immediately into the textarea and mirrors the value after the chunk 
 
   // The textarea is writable immediately, before CodeMirror arrives.
   expect(await page.locator('#editor-input').inputValue()).toBe('# Upgraded During Load\n\nfinal value');
-  await expect(page.locator('#output h1')).toHaveText('Upgraded During Load');
+  await expect(page.locator('#output').getByRole('heading', { name: 'Upgraded During Load', level: 1 })).toBeVisible();
 
   // Once the chunk resolves, CodeMirror mirrors the exact final value.
   await waitForEditor(page);
@@ -47,7 +47,7 @@ test('types immediately into the textarea and mirrors the value after the chunk 
       .join('\n')
   );
   expect(cmValue).toBe('# Upgraded During Load\n\nfinal value');
-  await expect(page.locator('#output h1')).toHaveText('Upgraded During Load');
+  await expect(page.locator('#output').getByRole('heading', { name: 'Upgraded During Load', level: 1 })).toBeVisible();
 
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);

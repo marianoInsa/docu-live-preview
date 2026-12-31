@@ -84,8 +84,13 @@ const init = async () => {
     let headingScrollRaf = null;
     let mermaidRenderTimer = null;
     let mermaidRenderVersion = 0;
+    let pendingMermaidRender = false;
     let lintTimer = null;
+    let pendingLintState = null;
     let renderTimer = null;
+    let pendingRenderState = null;
+    let activeCompileState = null;
+    let workPaused = false;
     let revision = 0;
     let themeRevision = 0;
     let currentState = null;
@@ -107,7 +112,9 @@ const init = async () => {
     };
     /** @type {'light' | 'dark' | null} */
     let activeSnapshotTheme = null;
-    const ensureMathStylesSafely = () => ensureMathStyles().catch(() => {});
+    const ensureMathStylesSafely = () => ensureMathStyles()
+        .catch(() => {})
+        .then(() => refreshScrollMetrics());
     const loadPreviewRuntime = () => {
         if (!previewRuntimePromise) {
             previewRuntimePromise = import('./engine/browser-runtime.js').then((runtime) => ({
@@ -315,6 +322,7 @@ const init = async () => {
                 }
                 element.innerHTML = snapshotSvg;
                 element.dataset.mermaidRenderedTheme = theme;
+                refreshScrollMetrics();
                 continue;
             }
 
@@ -330,10 +338,12 @@ const init = async () => {
                 if (typeof bindFunctions === 'function') {
                     bindFunctions(element);
                 }
+                refreshScrollMetrics();
             } catch (error) {
                 if (version === mermaidRenderVersion) {
                     showMermaidError(element, error);
                     element.dataset.mermaidRenderedTheme = theme;
+                    refreshScrollMetrics();
                 }
             } finally {
                 cleanupMermaidStray(renderId);
@@ -342,16 +352,19 @@ const init = async () => {
     };
 
     const scheduleMermaidRender = () => {
+        pendingMermaidRender = true;
         if (mermaidRenderTimer) {
             clearTimeout(mermaidRenderTimer);
         }
         mermaidRenderTimer = setTimeout(() => {
             mermaidRenderTimer = null;
+            pendingMermaidRender = false;
             renderMermaidDiagramsNow().catch(() => {});
         }, MERMAID_DELAY_MS);
     };
 
     const renderMermaidDiagrams = (theme) => {
+        pendingMermaidRender = false;
         if (mermaidRenderTimer) {
             clearTimeout(mermaidRenderTimer);
             mermaidRenderTimer = null;
@@ -747,6 +760,7 @@ const init = async () => {
             clearTimeout(renderTimer);
             renderTimer = null;
         }
+        pendingRenderState = null;
         if (compileTask) {
             compileTask.dispose();
             compileTask = null;
@@ -764,43 +778,51 @@ const init = async () => {
                 clearTimeout(lintTimer);
                 lintTimer = null;
             }
+            pendingLintState = null;
             await runSyncValidation(state);
         }
     };
 
     const runWorkerCompile = async (state) => {
-        if (!compileTask) compileTask = createLatestWorkerTask(createCompileWorker, { idleTimeoutMs: 30000 });
-        const started = performance.now();
-        let compiled;
+        if (activeCompileState === state) return;
+        activeCompileState = state;
         try {
-            compiled = await compileTask.run({
-                type: 'compile',
-                markdown: state.text,
-                options: { platform: state.platform },
-            });
-        } catch (error) {
-            if (isCancelledError(error) || state !== currentState) return;
-            fallbackToSync(state).catch(() => {});
-            return;
-        }
-        if (state !== currentState) return;
-        lastCompileMs = Math.min(5000, performance.now() - started);
-        state.compiled = compiled;
-        if (showProblems && state.validationRequested) {
-            startMermaidValidation(state);
-            maybeCompleteWorkerValidation(state);
-        }
-        try {
-            const runtime = await loadPreviewRuntime();
+            if (!compileTask) compileTask = createLatestWorkerTask(createCompileWorker, { idleTimeoutMs: 30000 });
+            const started = performance.now();
+            let compiled;
+            try {
+                compiled = await compileTask.run({
+                    type: 'compile',
+                    markdown: state.text,
+                    options: { platform: state.platform },
+                });
+            } catch (error) {
+                if (isCancelledError(error) || state !== currentState) return;
+                fallbackToSync(state).catch(() => {});
+                return;
+            }
             if (state !== currentState) return;
-            await prepareCompiledBlocks(state, compiled, runtime);
-        } catch {
-            if (state !== currentState || state.previewCancelled) return;
-            fallbackToSync(state).catch(() => {});
+            lastCompileMs = Math.min(5000, performance.now() - started);
+            state.compiled = compiled;
+            if (showProblems && state.validationRequested) {
+                startMermaidValidation(state);
+                maybeCompleteWorkerValidation(state);
+            }
+            try {
+                const runtime = await loadPreviewRuntime();
+                if (state !== currentState) return;
+                await prepareCompiledBlocks(state, compiled, runtime);
+            } catch {
+                if (state !== currentState || state.previewCancelled) return;
+                fallbackToSync(state).catch(() => {});
+            }
+        } finally {
+            if (activeCompileState === state) activeCompileState = null;
         }
     };
 
     const scheduleValidationForState = (state, { immediate = false } = {}) => {
+        pendingLintState = null;
         if (lintTimer) {
             clearTimeout(lintTimer);
             lintTimer = null;
@@ -822,8 +844,10 @@ const init = async () => {
             else runSyncValidation(state);
             return;
         }
+        pendingLintState = state;
         lintTimer = setTimeout(() => {
             lintTimer = null;
+            pendingLintState = null;
             if (state !== currentState || !showProblems) return;
             if (workersEnabled && state.text.length > SYNC_RENDER_MAX_CHARS) {
                 requestWorkerValidation(state);
@@ -841,10 +865,12 @@ const init = async () => {
             clearTimeout(renderTimer);
             renderTimer = null;
         }
+        pendingRenderState = null;
         if (lintTimer) {
             clearTimeout(lintTimer);
             lintTimer = null;
         }
+        pendingLintState = null;
         const text = typeof value === 'string' ? value : '';
         const state = {
             revision: ++revision,
@@ -898,8 +924,10 @@ const init = async () => {
 
         if (workersEnabled && text.length > SYNC_RENDER_MAX_CHARS) {
             const delay = Math.min(400, Math.max(16, Math.round(lastCompileMs / 2)));
+            pendingRenderState = state;
             renderTimer = setTimeout(() => {
                 renderTimer = null;
+                if (pendingRenderState === state) pendingRenderState = null;
                 if (state === currentState) runWorkerCompile(state).catch(() => {});
             }, delay);
             scheduleValidationForState(state, { immediate: immediateValidation });
@@ -1019,14 +1047,23 @@ const init = async () => {
         refreshScrollMetrics();
         if (typeof ResizeObserver === 'function') {
             const observer = new ResizeObserver(() => refreshScrollMetrics());
-            for (const selector of ['#editor', '#preview', '#preview-wrapper']) {
+            for (const selector of ['#editor', '#preview', '#preview-wrapper', '#output']) {
                 const element = document.querySelector(selector);
                 if (element) observer.observe(element);
             }
         }
+        const output = document.querySelector('#output');
+        if (output) {
+            output.addEventListener('load', () => refreshScrollMetrics(), true);
+        }
         const fonts = document.fonts;
-        if (fonts && fonts.ready && typeof fonts.ready.then === 'function') {
-            fonts.ready.then(() => refreshScrollMetrics()).catch(() => {});
+        if (fonts) {
+            if (typeof fonts.addEventListener === 'function') {
+                fonts.addEventListener('loadingdone', () => refreshScrollMetrics());
+            }
+            if (fonts.ready && typeof fonts.ready.then === 'function') {
+                fonts.ready.then(() => refreshScrollMetrics()).catch(() => {});
+            }
         }
     };
 
@@ -1307,6 +1344,7 @@ const init = async () => {
     const applyRtl = (enabled) => {
         const wrapper = document.querySelector('#preview-wrapper');
         if (wrapper) wrapper.classList.toggle('rtl', Boolean(enabled));
+        refreshScrollMetrics();
     };
 
     const initRtlToggle = (settings) => {
@@ -2002,6 +2040,7 @@ const init = async () => {
                 clearTimeout(lintTimer);
                 lintTimer = null;
             }
+            pendingLintState = null;
             if (lintTask) {
                 lintTask.dispose();
                 lintTask = null;
@@ -2105,27 +2144,80 @@ const init = async () => {
         cancelScrollSync();
     };
 
+    const resumeDeferredWork = () => {
+        if (pendingMermaidRender) {
+            pendingMermaidRender = false;
+            scheduleMermaidRender();
+        }
+        const renderState = pendingRenderState;
+        pendingRenderState = null;
+        if (renderState && renderState === currentState) {
+            runWorkerCompile(renderState).catch(() => {});
+        } else if (
+            currentState
+            && !currentState.previewApplied
+            && !currentState.snapshotActive
+            && activeCompileState !== currentState
+        ) {
+            if (workersEnabled && currentState.text.length > SYNC_RENDER_MAX_CHARS) {
+                runWorkerCompile(currentState).catch(() => {});
+            } else {
+                renderSyncPreview(currentState).catch(() => {});
+            }
+        }
+        const lintState = pendingLintState;
+        pendingLintState = null;
+        if (!showProblems) return;
+        if (lintState && lintState === currentState) {
+            scheduleValidationForState(lintState);
+            return;
+        }
+        if (currentState && currentState.validationRequested && !currentState.validationApplied) {
+            currentState.validationRunId += 1;
+            currentState.activeValidationRunId = 0;
+            currentState.validationRequested = false;
+            currentState.lintRequested = false;
+            currentState.lint = null;
+            currentState.mermaidStarted = false;
+            currentState.mermaid = null;
+            scheduleValidationForState(currentState);
+        }
+    };
+
     const setupPageLifecycle = () => {
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState !== 'hidden') return;
-            cancelScheduledWork();
-            compileTask?.terminateIdleWorker();
-            if (lintTask) {
-                lintTask.dispose();
-                lintTask = null;
+            if (document.visibilityState === 'hidden') {
+                workPaused = true;
+                cancelScheduledWork();
+                compileTask?.terminateIdleWorker();
+                if (lintTask) {
+                    lintTask.dispose();
+                    lintTask = null;
+                }
+                return;
             }
+            if (!workPaused) return;
+            workPaused = false;
+            resumeDeferredWork();
         });
         window.addEventListener('pagehide', () => {
+            workPaused = true;
             cancelScheduledWork();
             if (compileTask) {
                 compileTask.dispose();
                 compileTask = null;
             }
+            activeCompileState = null;
             if (lintTask) {
                 lintTask.dispose();
                 lintTask = null;
             }
             mermaidSnapshotCache.clear();
+        });
+        window.addEventListener('pageshow', (event) => {
+            if (!event.persisted && !workPaused) return;
+            workPaused = false;
+            resumeDeferredWork();
         });
     };
 
@@ -2158,6 +2250,7 @@ const init = async () => {
             const ratio = Math.min(1, Math.max(0, editorScrollTop / editorScrollMax));
             scheduleScrollSync('preview', ratio);
         },
+        onUpgrade: () => refreshScrollMetrics(),
     });
     if (editorContainer) {
         editorContainer.addEventListener('scroll', (event) => {
@@ -2210,7 +2303,7 @@ const init = async () => {
     refreshScrollMetrics();
     requestAnimationFrame(() => {
         setTimeout(() => {
-            ensureMathStyles().catch(() => {});
+            ensureMathStylesSafely();
         }, 0);
     });
     scheduleAnalytics();
