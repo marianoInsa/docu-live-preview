@@ -14,10 +14,15 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+/** @param {string} css */
+export function escapeStyleContent(css) {
+  return css.replace(/<\/style/gi, '<\\/style');
+}
+
 function inlineShellCss() {
-  const appCss = readFileSync(STYLE_PATH, 'utf8');
-  const lightCss = readFileSync(LIGHT_CSS_PATH, 'utf8');
-  const darkCss = readFileSync(DARK_CSS_PATH, 'utf8');
+  const appCss = escapeStyleContent(readFileSync(STYLE_PATH, 'utf8'));
+  const lightCss = escapeStyleContent(readFileSync(LIGHT_CSS_PATH, 'utf8'));
+  const darkCss = escapeStyleContent(readFileSync(DARK_CSS_PATH, 'utf8'));
   return [
     `<style id="app-css" data-export-style>${appCss}</style>`,
     `<style id="preview-theme-light" media="all" data-export-style>${lightCss}</style>`,

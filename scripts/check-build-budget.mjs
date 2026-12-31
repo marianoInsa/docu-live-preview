@@ -21,7 +21,7 @@ export function brotliBytes(buffer) {
 
 /** @param {string} tag @param {string} name */
 export function parseAttr(tag, name) {
-  const match = new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, 'i').exec(tag);
+  const match = new RegExp(`(?:^|\\s)${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, 'i').exec(tag);
   return match ? (match[2] ?? match[3] ?? '') : null;
 }
 
@@ -50,17 +50,56 @@ export function findBlockingStylesheets(html) {
     .filter((tag) => (parseAttr(tag, 'media') || '').trim().toLowerCase() !== 'print');
 }
 
+/**
+ * @param {string} html
+ * @param {string} tag
+ * @param {string} id
+ * @param {(content: string) => boolean} validate
+ */
+function hasElementContent(html, tag, id, validate) {
+  const pattern = new RegExp(`<${tag}(?=[\\s>])[^>]*>([\\s\\S]*?)<\\/${tag}\\s*>`, 'gi');
+  for (const match of html.matchAll(pattern)) {
+    const openEnd = match[0].indexOf('>');
+    const openTag = match[0].slice(0, openEnd + 1);
+    if (parseAttr(openTag, 'id') !== id) continue;
+    if (validate(match[1])) return true;
+  }
+  return false;
+}
+
+/** @param {string} content */
+function nonEmpty(content) {
+  return content.trim() !== '';
+}
+
+/** @param {string} content */
+function validDocumentData(content) {
+  if (!nonEmpty(content)) return false;
+  try {
+    const data = JSON.parse(content);
+    return Boolean(
+      data
+      && typeof data === 'object'
+      && typeof data.text === 'string'
+      && data.text.trim() !== '',
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** @param {string} html */
 export function missingShellMarkers(html) {
-  /** @type {Array<[string, RegExp]>} */
+  /** @type {Array<[string, boolean]>} */
   const required = [
-    ['light snapshot template', /<template\b[^>]*\bid=["']default-preview-light["']/i],
-    ['dark snapshot template', /<template\b[^>]*\bid=["']default-preview-dark["']/i],
-    ['default document data', /<script\b[^>]*\bid=["']default-document-data["'][^>]*>/i],
-    ['light inline theme style', /<style\b[^>]*\bid=["']preview-theme-light["']/i],
-    ['dark inline theme style', /<style\b[^>]*\bid=["']preview-theme-dark["']/i],
+    ['light snapshot template', hasElementContent(html, 'template', 'default-preview-light', nonEmpty)],
+    ['dark snapshot template', hasElementContent(html, 'template', 'default-preview-dark', nonEmpty)],
+    ['default document data', hasElementContent(html, 'script', 'default-document-data', validDocumentData)],
+    ['inline app style', hasElementContent(html, 'style', 'app-css', nonEmpty)],
+    ['light inline theme style', hasElementContent(html, 'style', 'preview-theme-light', nonEmpty)],
+    ['dark inline theme style', hasElementContent(html, 'style', 'preview-theme-dark', nonEmpty)],
   ];
-  return required.filter(([, pattern]) => !pattern.test(html)).map(([label]) => label);
+  return required.filter(([, present]) => !present).map(([label]) => label);
 }
 
 /** @param {string} url */
