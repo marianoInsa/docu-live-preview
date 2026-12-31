@@ -1,6 +1,8 @@
 import * as monaco from 'monaco-editor';
 import mermaid from 'mermaid';
 import 'katex/dist/katex.min.css';
+// Boot now runs before window load; stop Mermaid's own load listener from racing the scheduled render.
+mermaid.startOnLoad = false;
 import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
@@ -29,6 +31,7 @@ import {
 } from './export.js';
 import { copyPreviewToClipboard } from './clipboard.js';
 import { toMonacoMarkers } from './engine/diagnostics.js';
+import { scheduleAnalytics } from './analytics.js';
 
 const NAMESPACE = 'com.doculivepreview';
 const STORAGE_KEYS = {
@@ -2107,8 +2110,7 @@ const init = async () => {
     setupKeyboardShortcuts();
     setupHashRouting();
     loadInitialDocument();
+    scheduleAnalytics();
 };
 
-window.addEventListener("load", () => {
-    init();
-});
+init().catch(console.error);
