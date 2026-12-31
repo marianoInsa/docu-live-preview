@@ -98,28 +98,64 @@ function rewriteCssUrls(css, base) {
   });
 }
 
+function isActiveStyleMedia(media) {
+  const value = String(media || '').trim().toLowerCase();
+  return value === '' || value === 'all';
+}
+
+function isExportableLinkMedia(media) {
+  const value = String(media || '').trim().toLowerCase();
+  return value !== 'print' && value !== 'not all';
+}
+
+function isEditorStyleNode(node) {
+  return Boolean(node && typeof node.hasAttribute === 'function' && node.hasAttribute('data-editor-style'));
+}
+
 export function collectDocumentStyles(doc = document) {
   const base = doc.baseURI || doc.location?.href;
   const chunks = [];
+  const seen = new Set();
+  const pushChunk = (text, sheetBase) => {
+    const css = typeof text === 'string' ? text.trim() : '';
+    if (!css) return;
+    const rewritten = rewriteCssUrls(css, sheetBase);
+    if (seen.has(rewritten)) return;
+    seen.add(rewritten);
+    chunks.push(rewritten);
+  };
+
+  const styleTags = doc.querySelectorAll
+    ? Array.from(doc.querySelectorAll('style[data-export-style]'))
+    : [];
+  for (const tag of styleTags) {
+    const node = /** @type {any} */ (tag);
+    const media = typeof node.getAttribute === 'function' ? node.getAttribute('media') : node.media;
+    if (!isActiveStyleMedia(media)) continue;
+    pushChunk(node.textContent || '', base);
+  }
+
   const sheets = Array.from(doc.styleSheets || []);
   for (const sheet of sheets) {
+    const owner = /** @type {any} */ (sheet.ownerNode);
+    if (owner && owner.tagName && owner.tagName.toLowerCase() === 'style') continue;
+    if (isEditorStyleNode(owner)) continue;
+    const media = owner && typeof owner.getAttribute === 'function'
+      ? owner.getAttribute('media')
+      : sheet.media?.mediaText;
+    if (!isExportableLinkMedia(media)) continue;
     try {
       const rules = sheet.cssRules;
       if (!rules) continue;
       const sheetBase = sheet.href || base;
       for (const rule of Array.from(rules)) {
         if (rule && typeof rule.cssText === 'string') {
-          chunks.push(rewriteCssUrls(rule.cssText, sheetBase));
+          pushChunk(rule.cssText, sheetBase);
         }
       }
     } catch {
       // Cross-origin or inaccessible stylesheet: skip safely.
     }
-  }
-  const styleTags = doc.querySelectorAll ? Array.from(doc.querySelectorAll('style')) : [];
-  for (const tag of styleTags) {
-    const css = tag.textContent || '';
-    if (css.trim()) chunks.push(rewriteCssUrls(css, base));
   }
   return chunks.join('\n');
 }

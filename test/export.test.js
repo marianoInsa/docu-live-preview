@@ -140,6 +140,7 @@ describe('collectDocumentStyles', () => {
 
   it('collects a style element from a real document and tolerates missing sheets', () => {
     const style = document.createElement('style');
+    style.dataset.exportStyle = '';
     style.textContent = '.from-tag { color: rgb(1, 2, 3); }';
     document.head.appendChild(style);
     try {
@@ -148,6 +149,82 @@ describe('collectDocumentStyles', () => {
     } finally {
       style.remove();
     }
+  });
+
+  it('keeps only active export styles and non-editor linked sheets, without duplicates', () => {
+    const app = document.createElement('style');
+    app.id = 'app-css';
+    app.dataset.exportStyle = '';
+    app.textContent = '.app-shell { display: block; }';
+
+    const light = document.createElement('style');
+    light.id = 'preview-theme-light';
+    light.setAttribute('media', 'all');
+    light.dataset.exportStyle = '';
+    light.textContent = '.theme-light { color: #111; }';
+
+    const dark = document.createElement('style');
+    dark.id = 'preview-theme-dark';
+    dark.setAttribute('media', 'not all');
+    dark.dataset.exportStyle = '';
+    dark.textContent = '.theme-dark { color: #222; }';
+
+    const unmarked = document.createElement('style');
+    unmarked.textContent = '.editor-only-style-tag { color: red; }';
+
+    const editorLink = document.createElement('link');
+    editorLink.rel = 'stylesheet';
+    editorLink.href = 'https://example.com/app/editor.css';
+    editorLink.dataset.editorStyle = '';
+
+    const katexLink = document.createElement('link');
+    katexLink.rel = 'stylesheet';
+    katexLink.href = 'https://example.com/app/katex.css';
+
+    const printLink = document.createElement('link');
+    printLink.rel = 'stylesheet';
+    printLink.media = 'print';
+    printLink.href = 'https://example.com/app/print.css';
+
+    const exportStyles = [app, light, dark, unmarked];
+    const fakeDoc = /** @type {any} */ ({
+      baseURI: 'https://example.com/app/page.html',
+      querySelectorAll(selector) {
+        if (selector !== 'style[data-export-style]') return [];
+        return exportStyles.filter((el) => el.hasAttribute('data-export-style'));
+      },
+      styleSheets: [
+        { ownerNode: app, href: null, cssRules: [{ cssText: '.app-shell { display: block; }' }] },
+        { ownerNode: dark, href: null, cssRules: [{ cssText: '.theme-dark { color: #222; }' }] },
+        {
+          ownerNode: editorLink,
+          href: editorLink.href,
+          cssRules: [{ cssText: '.monaco-editor { display: flex; }' }],
+        },
+        {
+          ownerNode: katexLink,
+          href: katexLink.href,
+          cssRules: [{ cssText: '.katex { font-family: KaTeX_Main; }' }],
+        },
+        {
+          ownerNode: printLink,
+          href: printLink.href,
+          cssRules: [{ cssText: '.print-only { display: none; }' }],
+        },
+      ],
+    });
+
+    const css = collectDocumentStyles(fakeDoc);
+    expect(css).toContain('.app-shell');
+    expect(css).toContain('.theme-light');
+    expect(css).toContain('.katex');
+    expect(css).not.toContain('.theme-dark');
+    expect(css).not.toContain('.monaco-editor');
+    expect(css).not.toContain('.editor-only-style-tag');
+    expect(css).not.toContain('.print-only');
+    expect(css.match(/\.app-shell/g)).toHaveLength(1);
+    expect(css.match(/\.theme-light/g)).toHaveLength(1);
+    expect(css.match(/\.katex/g)).toHaveLength(1);
   });
 });
 
@@ -210,6 +287,7 @@ describe('downloadBlob / exportHtml / exportDoc', () => {
 
   it('exportDoc uses provided styles over collected document styles', async () => {
     const style = document.createElement('style');
+    style.dataset.exportStyle = '';
     style.textContent = '.from-document { color: blue; }';
     document.head.appendChild(style);
     try {
@@ -234,6 +312,7 @@ describe('downloadBlob / exportHtml / exportDoc', () => {
 
   it('exportDoc defaults to collectDocumentStyles from document', async () => {
     const style = document.createElement('style');
+    style.dataset.exportStyle = '';
     style.textContent = '.katex { font-family: KaTeX_Main; } .alert-note { color: blue; }';
     document.head.appendChild(style);
     try {

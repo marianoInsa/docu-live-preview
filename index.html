@@ -5,30 +5,23 @@
     <meta http-equiv="content-language" content="en">
     <meta name="description" content="This is the online markdown editor with live preview.">
 
+    <!-- INLINE_SHELL_CSS -->
+    <link rel="stylesheet" href="css/print.css" media="print">
     <script>
-      (function(){
+      (function () {
+        var useDark = false;
         try {
-          var BOOT_THEME_KEY = 'com.doculivepreview_theme';
-          var raw = localStorage.getItem(BOOT_THEME_KEY);
-          var useDark = raw === 'dark';
-          document.documentElement.setAttribute('data-theme', useDark ? 'dark' : 'light');
-
-          var PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=a1a198514565';
-          var PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=5d3f5d9d207c';
-          var href = useDark ? PREVIEW_CSS_DARK : PREVIEW_CSS_LIGHT;
-
-          var link = document.createElement('link');
-          link.id = 'gh-markdown-link';
-          link.rel = 'stylesheet';
-          link.type = 'text/css';
-          link.href = href;
-          document.head.appendChild(link);
+          useDark = localStorage.getItem('com.doculivepreview_theme') === 'dark';
         } catch (e) {
           // ignore — app will correct theme after load
         }
+        document.documentElement.setAttribute('data-theme', useDark ? 'dark' : 'light');
+        var light = document.getElementById('preview-theme-light');
+        var dark = document.getElementById('preview-theme-dark');
+        if (light) light.setAttribute('media', useDark ? 'not all' : 'all');
+        if (dark) dark.setAttribute('media', useDark ? 'all' : 'not all');
       })();
     </script>
-    <link rel="stylesheet" type="text/css" href="css/style.css?v=6639d4a70f58">
     <link rel="icon" type="image/png" href="favicon.png?v=2">
     <script type="module" src="/src/main.js?v=1.13.0"></script>
     <title>Docu Live Preview</title>

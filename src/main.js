@@ -1,6 +1,5 @@
 import * as monaco from 'monaco-editor';
 import mermaid from 'mermaid';
-import 'katex/dist/katex.min.css';
 // Boot now runs before window load; stop Mermaid's own load listener from racing the scheduled render.
 mermaid.startOnLoad = false;
 import { getItem, setItem, removeItem } from './storage.js';
@@ -30,6 +29,7 @@ import {
     exportPdf
 } from './export.js';
 import { copyPreviewToClipboard } from './clipboard.js';
+import { applyTheme, isPreviewDark } from './theme-runtime.js';
 import { toMonacoMarkers } from './engine/diagnostics.js';
 import { scheduleAnalytics } from './analytics.js';
 import { DEFAULT_INPUT } from './sample-document.js';
@@ -1216,55 +1216,20 @@ const init = async () => {
 
     // ----- preview CSS / theme -----
 
-    const PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=a1a198514565';
-    const PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=5d3f5d9d207c';
-
-    const setPreviewCss = (useDark) => {
-        const link = document.getElementById('gh-markdown-link');
-        const desired = useDark ? PREVIEW_CSS_DARK : PREVIEW_CSS_LIGHT;
-        if (!link) {
-            const newLink = document.createElement('link');
-            newLink.id = 'gh-markdown-link';
-            newLink.rel = 'stylesheet';
-            newLink.href = desired;
-            document.head.appendChild(newLink);
-            return new Promise((resolve) => {
-                newLink.addEventListener('load', resolve, { once: true });
-                newLink.addEventListener('error', resolve, { once: true });
-            });
-        }
-
-        if (link.getAttribute('href') === desired) {
-            return Promise.resolve();
-        }
-
-        return new Promise((resolve) => {
-            link.addEventListener('load', resolve, { once: true });
-            link.addEventListener('error', resolve, { once: true });
-            link.setAttribute('href', desired);
-        });
-    };
-
-    const setTheme = (enabled) => {
-        document.documentElement.setAttribute('data-theme', enabled ? 'dark' : 'light');
-    };
-
     const initThemeToggle = (settings) => {
         const checkbox = /** @type {HTMLInputElement | null} */ (document.querySelector('#theme-checkbox'));
         if (!checkbox) return;
         checkbox.checked = settings;
-        setTheme(settings);
+        applyTheme(settings);
 
         if (monaco && monaco.editor && typeof monaco.editor.setTheme === 'function') {
             monaco.editor.setTheme(settings ? 'vs-dark' : 'vs');
         }
-        setPreviewCss(settings).catch(() => {});
 
         checkbox.addEventListener('change', (event) => {
             const checked = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
-            setTheme(checked);
+            applyTheme(checked);
             saveThemeSettings(checked);
-            setPreviewCss(checked).catch(() => {});
             if (monaco && monaco.editor && typeof monaco.editor.setTheme === 'function') {
                 monaco.editor.setTheme(checked ? 'vs-dark' : 'vs');
             }
@@ -1676,10 +1641,9 @@ const init = async () => {
     };
 
     const withLightPreview = async (task) => {
-        const wasDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        const wasDark = isPreviewDark();
         if (wasDark) {
-            document.documentElement.setAttribute('data-theme', 'light');
-            await setPreviewCss(false);
+            applyTheme(false);
         }
         try {
             await renderMermaidDiagrams('default');
@@ -1691,12 +1655,7 @@ const init = async () => {
             return await task();
         } finally {
             if (wasDark) {
-                document.documentElement.setAttribute('data-theme', 'dark');
-                try {
-                    await setPreviewCss(true);
-                } catch {
-                    // restore best effort
-                }
+                applyTheme(true);
                 try {
                     await renderMermaidDiagrams('dark');
                 } catch {
