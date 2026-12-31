@@ -1,6 +1,6 @@
 import { Marked, Renderer } from 'marked';
 import GithubSlugger from 'github-slugger';
-import { get as getEmoji } from 'node-emoji';
+import { getEmoji } from './emoji.js';
 import { formatMathError, renderMath } from './math.js';
 import { sortDiagnostics } from './diagnostics.js';
 import { mapTokenLocations } from './positions.js';

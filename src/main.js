@@ -5,11 +5,7 @@ mermaid.startOnLoad = false;
 import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
-import { createMarkdownEngine } from './engine/index.js';
-import { createBrowserDomAdapter } from './engine/dom.js';
-import { compileMarkdown, sanitizeCompiledHtml } from './engine/render.js';
 import { getUncheckedFeatures } from './engine/platform.js';
-import { checkMermaidFences, withMermaidLock } from './engine/mermaid.js';
 import { composeValidation } from './engine/validation.js';
 import {
     applyPreviewBlocks,
@@ -85,9 +81,32 @@ const init = async () => {
     let lintTask = null;
     const blockCache = new Map();
     let exportInProgress = false;
-    const engineAdapter = createBrowserDomAdapter();
-    const engine = createMarkdownEngine({ dom: engineAdapter });
-    const createEngineWorker = () => new Worker(new URL('./engine/worker.js', import.meta.url), { type: 'module' });
+    let previewRuntimePromise = null;
+    let browserEnginePromise = null;
+    const loadPreviewRuntime = () => {
+        if (!previewRuntimePromise) {
+            previewRuntimePromise = import('./engine/browser-runtime.js').then((runtime) => ({
+                compileMarkdown: runtime.compileMarkdown,
+                sanitizeCompiledHtml: runtime.sanitizeCompiledHtml,
+                adapter: runtime.createBrowserDomAdapter(),
+            })).catch((error) => {
+                previewRuntimePromise = null;
+                throw error;
+            });
+        }
+        return previewRuntimePromise;
+    };
+    const loadBrowserEngine = () => {
+        if (!browserEnginePromise) {
+            browserEnginePromise = import('./engine/browser-engine.js').catch((error) => {
+                browserEnginePromise = null;
+                throw error;
+            });
+        }
+        return browserEnginePromise;
+    };
+    const createCompileWorker = () => new Worker(new URL('./engine/compile-worker.js', import.meta.url), { type: 'module' });
+    const createLintWorker = () => new Worker(new URL('./engine/lint-worker.js', import.meta.url), { type: 'module' });
 
     const normalizeBoolean = (value, fallback = false) => {
         if (value === true || value === 'true' || value === 1 || value === '1') return true;
@@ -321,6 +340,7 @@ const init = async () => {
         }
 
         const version = ++mermaidRenderVersion;
+        const { withMermaidLock } = await import('./engine/mermaid-lock.js');
         return withMermaidLock(async () => {
             if (version !== mermaidRenderVersion) {
                 return;
@@ -454,13 +474,13 @@ const init = async () => {
 
     const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-    const resolveCompiledBlock = (block, headingIds, oldByKey, occurrences, doc) => {
+    const resolveCompiledBlock = (block, headingIds, oldByKey, occurrences, doc, runtime) => {
         const cacheKey = blockCacheKey(block.rawHtml, headingIds);
         let sanitized = getCachedBlock(cacheKey);
         if (sanitized === null) {
-            sanitized = sanitizeCompiledHtml(
+            sanitized = runtime.sanitizeCompiledHtml(
                 { rawHtml: block.rawHtml, headingIds },
-                { adapter: engineAdapter },
+                { adapter: runtime.adapter },
             );
             cacheBlock(cacheKey, sanitized);
         }
@@ -488,10 +508,10 @@ const init = async () => {
         }
     };
 
-    const applyPerBlockPreview = (output, compiled, { isLongPreview }) => {
+    const applyPerBlockPreview = (output, compiled, { isLongPreview, runtime }) => {
         if (!output) return;
         if (compiled.hasRawHtml) {
-            const sanitized = sanitizeCompiledHtml(compiled, { adapter: engineAdapter });
+            const sanitized = runtime.sanitizeCompiledHtml(compiled, { adapter: runtime.adapter });
             output.classList.toggle('long-preview', isLongPreview);
             applyPreviewHtml(sanitized);
             return;
@@ -505,20 +525,20 @@ const init = async () => {
         const changedNodes = [];
         const doc = output.ownerDocument;
         for (const block of rawBlocks) {
-            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc);
+            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc, runtime);
             desired.push(entry);
             if (changed.length > 0) changedNodes.push(...changed);
         }
         finalizeBlockPreview(output, desired, changedNodes, isLongPreview);
     };
 
-    const prepareCompiledBlocks = async (state, compiled) => {
+    const prepareCompiledBlocks = async (state, compiled, runtime) => {
         const output = document.querySelector('#output');
         if (!output) return false;
         const isLongPreview = state.text.length > LONG_PREVIEW_CHARS;
         if (compiled.hasRawHtml) {
             if (state !== currentState || state.previewCancelled) return false;
-            const sanitized = sanitizeCompiledHtml(compiled, { adapter: engineAdapter });
+            const sanitized = runtime.sanitizeCompiledHtml(compiled, { adapter: runtime.adapter });
             output.classList.toggle('long-preview', isLongPreview);
             applyPreviewHtml(sanitized);
             state.previewApplied = true;
@@ -536,7 +556,7 @@ const init = async () => {
 
         for (const block of rawBlocks) {
             if (state !== currentState || state.previewCancelled) return false;
-            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc);
+            const { entry, changed } = resolveCompiledBlock(block, compiled.headingIds, oldByKey, occurrences, doc, runtime);
             desired.push(entry);
             if (changed.length > 0) changedNodes.push(...changed);
             if (performance.now() - sliceStart >= BLOCK_SLICE_MS) {
@@ -637,11 +657,13 @@ const init = async () => {
         diagnostics: [],
     });
 
-    const renderSyncPreview = (state) => {
+    const renderSyncPreview = async (state) => {
         if (state.syncPreviewAttempted || state.previewApplied) return;
         state.syncPreviewAttempted = true;
         try {
-            const compiled = compileMarkdown(state.text, {
+            const runtime = await loadPreviewRuntime();
+            if (state !== currentState) return;
+            const compiled = runtime.compileMarkdown(state.text, {
                 platform: state.platform,
                 collectBlocks: true,
             });
@@ -650,6 +672,7 @@ const init = async () => {
             if (output) {
                 applyPerBlockPreview(output, compiled, {
                     isLongPreview: state.text.length > LONG_PREVIEW_CHARS,
+                    runtime,
                 });
             }
             state.previewApplied = true;
@@ -666,7 +689,9 @@ const init = async () => {
         let error;
         let failed = false;
         try {
-            result = await engine.validate(state.text, {
+            const { validateMarkdown } = await loadBrowserEngine();
+            if (state !== currentState || state.validationRunId !== runId) return;
+            result = await validateMarkdown(state.text, {
                 maxLength: LINT_MAX_CHARS,
                 platform: state.platform,
             });
@@ -686,26 +711,28 @@ const init = async () => {
         state.mermaidStarted = true;
         const runId = state.activeValidationRunId;
         const fences = Array.isArray(state.compiled.fences) ? state.compiled.fences : [];
-        checkMermaidFences(fences, {
-            file: null,
-            isCancelled: () => state !== currentState || !showProblems || state.validationRunId !== runId,
-        }).then((check) => {
-            if (state !== currentState || !showProblems || state.validationRunId !== runId) return;
-            state.mermaid = check;
-            maybeCompleteWorkerValidation(state);
-        }).catch((error) => {
-            if (state !== currentState || !showProblems || state.validationRunId !== runId) return;
-            state.mermaid = {
-                id: 'mermaid',
-                status: 'failed',
-                diagnostics: [],
-                error: {
-                    code: 'MERMAID_RUNTIME_ERROR',
-                    message: error && typeof error.message === 'string' ? error.message : String(error),
-                },
-            };
-            maybeCompleteWorkerValidation(state);
-        });
+        loadBrowserEngine()
+            .then(({ checkMermaidFences }) => checkMermaidFences(fences, {
+                file: null,
+                isCancelled: () => state !== currentState || !showProblems || state.validationRunId !== runId,
+            }))
+            .then((check) => {
+                if (state !== currentState || !showProblems || state.validationRunId !== runId) return;
+                state.mermaid = check;
+                maybeCompleteWorkerValidation(state);
+            }).catch((error) => {
+                if (state !== currentState || !showProblems || state.validationRunId !== runId) return;
+                state.mermaid = {
+                    id: 'mermaid',
+                    status: 'failed',
+                    diagnostics: [],
+                    error: {
+                        code: 'MERMAID_RUNTIME_ERROR',
+                        message: error && typeof error.message === 'string' ? error.message : String(error),
+                    },
+                };
+                maybeCompleteWorkerValidation(state);
+            });
     };
 
     const maybeCompleteWorkerValidation = (state) => {
@@ -731,7 +758,7 @@ const init = async () => {
             state.lint = skippedLintCheck(state.text.length);
         } else {
             state.lintRequested = true;
-            if (!lintTask) lintTask = createLatestWorkerTask(createEngineWorker);
+            if (!lintTask) lintTask = createLatestWorkerTask(createLintWorker);
             lintTask.run({
                 type: 'lint',
                 markdown: state.text,
@@ -742,7 +769,7 @@ const init = async () => {
                 maybeCompleteWorkerValidation(state);
             }).catch((error) => {
                 if (isCancelledError(error) || state !== currentState || !showProblems || state.validationRunId !== runId) return;
-                fallbackToSync(state);
+                fallbackToSync(state).catch(() => {});
             });
         }
         if (state.compiled) {
@@ -751,7 +778,7 @@ const init = async () => {
         }
     };
 
-    const fallbackToSync = (state) => {
+    const fallbackToSync = async (state) => {
         workersEnabled = false;
         if (renderTimer) {
             clearTimeout(renderTimer);
@@ -767,39 +794,47 @@ const init = async () => {
         }
         if (state !== currentState) return;
         state.previewCancelled = true;
-        if (!state.previewApplied && !state.syncPreviewAttempted) renderSyncPreview(state);
+        if (!state.previewApplied && !state.syncPreviewAttempted) await renderSyncPreview(state);
+        if (state !== currentState) return;
         if (showProblems && state.validationRequested && !state.syncValidationStarted && !state.validationApplied) {
             if (lintTimer) {
                 clearTimeout(lintTimer);
                 lintTimer = null;
             }
-            runSyncValidation(state);
+            await runSyncValidation(state);
         }
     };
 
-    const runWorkerCompile = (state) => {
-        if (!compileTask) compileTask = createLatestWorkerTask(createEngineWorker);
+    const runWorkerCompile = async (state) => {
+        if (!compileTask) compileTask = createLatestWorkerTask(createCompileWorker, { idleTimeoutMs: 30000 });
         const started = performance.now();
-        compileTask.run({
-            type: 'compile',
-            markdown: state.text,
-            options: { platform: state.platform },
-        }).then((compiled) => {
-            if (state !== currentState) return;
-            lastCompileMs = Math.min(5000, performance.now() - started);
-            state.compiled = compiled;
-            if (showProblems && state.validationRequested) {
-                startMermaidValidation(state);
-                maybeCompleteWorkerValidation(state);
-            }
-            prepareCompiledBlocks(state, compiled).catch(() => {
-                if (state !== currentState || state.previewCancelled) return;
-                fallbackToSync(state);
+        let compiled;
+        try {
+            compiled = await compileTask.run({
+                type: 'compile',
+                markdown: state.text,
+                options: { platform: state.platform },
             });
-        }).catch((error) => {
+        } catch (error) {
             if (isCancelledError(error) || state !== currentState) return;
-            fallbackToSync(state);
-        });
+            fallbackToSync(state).catch(() => {});
+            return;
+        }
+        if (state !== currentState) return;
+        lastCompileMs = Math.min(5000, performance.now() - started);
+        state.compiled = compiled;
+        if (showProblems && state.validationRequested) {
+            startMermaidValidation(state);
+            maybeCompleteWorkerValidation(state);
+        }
+        try {
+            const runtime = await loadPreviewRuntime();
+            if (state !== currentState) return;
+            await prepareCompiledBlocks(state, compiled, runtime);
+        } catch {
+            if (state !== currentState || state.previewCancelled) return;
+            fallbackToSync(state).catch(() => {});
+        }
     };
 
     const scheduleValidationForState = (state, { immediate = false } = {}) => {
@@ -873,13 +908,13 @@ const init = async () => {
             const delay = Math.min(400, Math.max(16, Math.round(lastCompileMs / 2)));
             renderTimer = setTimeout(() => {
                 renderTimer = null;
-                if (state === currentState) runWorkerCompile(state);
+                if (state === currentState) runWorkerCompile(state).catch(() => {});
             }, delay);
             scheduleValidationForState(state, { immediate: immediateValidation });
             return;
         }
 
-        renderSyncPreview(state);
+        renderSyncPreview(state).catch(() => {});
         scheduleValidationForState(state, { immediate: immediateValidation });
     };
 
@@ -1436,7 +1471,8 @@ const init = async () => {
                 let newFilename = fileName;
                 if (isHtmlFile) {
                     try {
-                        markdown = engine.htmlToMarkdown(content);
+                        const { convertHtmlToMarkdown } = await loadBrowserEngine();
+                        markdown = await convertHtmlToMarkdown(content);
                     } catch {
                         window.alert('Unable to convert this HTML file. Please try again.');
                         return;
@@ -1504,7 +1540,8 @@ const init = async () => {
                 }
                 let markdown = '';
                 try {
-                    markdown = engine.htmlToMarkdown(html);
+                    const { convertHtmlToMarkdown } = await loadBrowserEngine();
+                    markdown = await convertHtmlToMarkdown(html);
                 } catch {
                     markdown = '';
                 }
@@ -1890,7 +1927,10 @@ const init = async () => {
                 clearTimeout(lintTimer);
                 lintTimer = null;
             }
-            lintTask?.cancel();
+            if (lintTask) {
+                lintTask.dispose();
+                lintTask = null;
+            }
             if (currentState && !currentState.validationApplied) {
                 currentState.validationRunId += 1;
                 currentState.validationRequested = false;

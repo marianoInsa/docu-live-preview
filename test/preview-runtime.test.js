@@ -165,4 +165,83 @@ describe('latest worker task', () => {
         await expect(second).rejects.toMatchObject({ code: 'WORKER_CANCELLED' });
         expect(workers[0].terminated).toBe(true);
     });
+
+    it('terminates the warm worker after the idle timeout', async () => {
+        vi.useFakeTimers();
+        try {
+            const workers = [];
+            const task = createLatestWorkerTask(() => {
+                const worker = createFakeWorker();
+                workers.push(worker);
+                return worker;
+            }, { idleTimeoutMs: 5000 });
+
+            const pending = task.run({ type: 'compile', markdown: 'idle' });
+            const request = workers[0].messages[0];
+            workers[0].emit({ id: request.id, ok: true, result: { ok: true } });
+            await expect(pending).resolves.toEqual({ ok: true });
+            expect(workers[0].terminated).toBe(false);
+
+            vi.advanceTimersByTime(4999);
+            expect(workers[0].terminated).toBe(false);
+            vi.advanceTimersByTime(1);
+            expect(workers[0].terminated).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('cancels the idle timer when a new task runs before the timeout', async () => {
+        vi.useFakeTimers();
+        try {
+            const workers = [];
+            const task = createLatestWorkerTask(() => {
+                const worker = createFakeWorker();
+                workers.push(worker);
+                return worker;
+            }, { idleTimeoutMs: 5000 });
+
+            const first = task.run({ type: 'compile', markdown: 'one' });
+            const firstRequest = workers[0].messages[0];
+            workers[0].emit({ id: firstRequest.id, ok: true, result: { n: 1 } });
+            await expect(first).resolves.toEqual({ n: 1 });
+
+            vi.advanceTimersByTime(4000);
+            const second = task.run({ type: 'compile', markdown: 'two' });
+            vi.advanceTimersByTime(4000);
+            expect(workers[0].terminated).toBe(false);
+            expect(workers).toHaveLength(1);
+
+            const secondRequest = workers[0].messages[1];
+            workers[0].emit({ id: secondRequest.id, ok: true, result: { n: 2 } });
+            await expect(second).resolves.toEqual({ n: 2 });
+            vi.advanceTimersByTime(5000);
+            expect(workers[0].terminated).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('terminates an idle worker on demand but not an active one', async () => {
+        const workers = [];
+        const task = createLatestWorkerTask(() => {
+            const worker = createFakeWorker();
+            workers.push(worker);
+            return worker;
+        }, { idleTimeoutMs: 5000 });
+
+        expect(task.terminateIdleWorker()).toBe(false);
+
+        const pending = task.run({ type: 'compile', markdown: 'busy' });
+        expect(task.terminateIdleWorker()).toBe(false);
+        expect(workers[0].terminated).toBe(false);
+
+        const request = workers[0].messages[0];
+        workers[0].emit({ id: request.id, ok: true, result: { ok: true } });
+        await expect(pending).resolves.toEqual({ ok: true });
+
+        expect(task.terminateIdleWorker()).toBe(true);
+        expect(workers[0].terminated).toBe(true);
+        expect(task.terminateIdleWorker()).toBe(false);
+    });
 });

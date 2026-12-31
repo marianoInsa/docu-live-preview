@@ -21,15 +21,24 @@ export function blockCacheKey(rawHtml, headingIds = []) {
  * Runs one latest-wins task on a dedicated worker. A new task terminates a busy
  * worker so superseded synchronous work stops immediately.
  * @param {() => any} createWorker
+ * @param {{ idleTimeoutMs?: number }} [options]
  */
-export function createLatestWorkerTask(createWorker) {
+export function createLatestWorkerTask(createWorker, { idleTimeoutMs = 30000 } = {}) {
     let worker = null;
     let active = null;
     let sequence = 0;
     let disposed = false;
+    let idleTimer = null;
+
+    const clearIdleTimer = () => {
+        if (idleTimer === null) return;
+        clearTimeout(idleTimer);
+        idleTimer = null;
+    };
 
     const terminateWorker = () => {
-        if (!worker) return;
+        clearIdleTimer();
+        if (!worker) return false;
         const current = worker;
         worker = null;
         current.onmessage = null;
@@ -40,6 +49,16 @@ export function createLatestWorkerTask(createWorker) {
         } catch {
             // terminate is best effort
         }
+        return true;
+    };
+
+    const scheduleIdleTermination = () => {
+        clearIdleTimer();
+        if (!(idleTimeoutMs > 0)) return;
+        idleTimer = setTimeout(() => {
+            idleTimer = null;
+            if (!active) terminateWorker();
+        }, idleTimeoutMs);
     };
 
     const cancelActive = (code = 'WORKER_CANCELLED', message = 'Worker task was cancelled') => {
@@ -72,6 +91,7 @@ export function createLatestWorkerTask(createWorker) {
             active = null;
             if (data.ok) {
                 current.resolve(data.result);
+                if (worker) scheduleIdleTermination();
             } else {
                 const payload = data.error || {};
                 current.reject(makeError(payload.message, payload.code));
@@ -95,6 +115,7 @@ export function createLatestWorkerTask(createWorker) {
             if (disposed) {
                 return Promise.reject(makeError('Worker task is disposed', 'WORKER_DISPOSED'));
             }
+            clearIdleTimer();
             if (active) {
                 cancelActive();
                 terminateWorker();
@@ -121,6 +142,11 @@ export function createLatestWorkerTask(createWorker) {
             if (!active) return;
             cancelActive();
             terminateWorker();
+        },
+        /** @returns {boolean} */
+        terminateIdleWorker() {
+            if (active || !worker) return false;
+            return terminateWorker();
         },
         dispose() {
             disposed = true;
