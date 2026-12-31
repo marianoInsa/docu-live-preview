@@ -32,6 +32,7 @@ import {
 import { copyPreviewToClipboard } from './clipboard.js';
 import { toMonacoMarkers } from './engine/diagnostics.js';
 import { scheduleAnalytics } from './analytics.js';
+import { DEFAULT_INPUT } from './sample-document.js';
 
 const NAMESPACE = 'com.doculivepreview';
 const STORAGE_KEYS = {
@@ -52,94 +53,6 @@ const BLOCK_SLICE_MS = 8;
 const BLOCK_CACHE_LIMIT = 5000;
 const SYNC_RENDER_MAX_CHARS = 2000;
 const LONG_PREVIEW_CHARS = 20000;
-
-// default template
-const defaultInput = `# Markdown syntax guide
-
-## Headers
-
-# This is a Heading h1
-## This is a Heading h2
-###### This is a Heading h6
-
-## Emphasis
-
-*This text will be italic*  
-_This will also be italic_
-
-**This text will be bold**  
-__This will also be bold__
-
-_You **can** combine them_
-
-## Lists
-
-### Unordered
-
-* Item 1
-* Item 2
-* Item 2a
-* Item 2b
-    * Item 3a
-    * Item 3b
-
-### Ordered
-
-1. Item 1
-2. Item 2
-3. Item 3
-    1. Item 3a
-    2. Item 3b
-
-## Images
-
-![This is an alt text.](/image/Markdown-mark.svg "This is a sample image.")
-
-## Links
-
-You may be using [Docu Live Preview](https://docu-live-preview.marianoinsaurralde5.workers.dev/).
-
-## Blockquotes
-
-> Markdown is a lightweight markup language with plain-text-formatting syntax, created in 2004 by John Gruber with Aaron Swartz.
->
->> Markdown is often used to format readme files, for writing messages in online discussion forums, and to create rich text using a plain text editor.
-
-## Tables
-
-| Left columns  | Center columns | Right columns |
-| :------------ | :------------: | ------------: |
-| left foo      | center foo     | right foo     |
-| left bar      | center bar     | right bar     |
-| left baz      | center baz     | right baz     |
-
-## Blocks of code
-
-${"`"}${"`"}${"`"}
-let message = 'Hello world';
-alert(message);
-${"`"}${"`"}${"`"}
-
-## Mermaid diagrams
-${"`"}${"`"}${"`"}mermaid
-graph TD
-  A[Start] --> B{Decision}
-  B -->|Yes| C[Finish]
-  B -->|No| D[Alternate]
-${"`"}${"`"}${"`"}
-
-## Inline code
-
-This web site is using ${"`"}markedjs/marked${"`"}.
-
-## Math
-
-Inline math: $x^2 + y^2 = z^2$
-
-$$
-\\int_0^1 x^2 \\, dx = \\frac{1}{3}
-$$
-`;
 
 const init = async () => {
     if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
@@ -309,6 +222,8 @@ const init = async () => {
     };
 
     const setupEditor = () => {
+        // shortcut: legacy Monaco owns the pane until the editor controller migration removes this bridge
+        document.querySelector('#editor-input')?.remove();
         const createdEditor = monaco.editor.create(document.querySelector('#editor'), {
             fontSize: 14,
             language: 'markdown',
@@ -329,7 +244,7 @@ const init = async () => {
         createdEditor.onDidChangeModelContent(() => {
             if (suppressEditorChange) return;
             const value = createdEditor.getValue();
-            if (value !== defaultInput) {
+            if (value !== DEFAULT_INPUT) {
                 hasEdited = true;
             }
             updatePreviewAndValidation(value);
@@ -1243,11 +1158,11 @@ const init = async () => {
 
     const resetDocument = () => {
         if (!editor) return;
-        const changed = editor.getValue() !== defaultInput;
+        const changed = editor.getValue() !== DEFAULT_INPUT;
         if (hasEdited || changed) {
             if (!window.confirm(CONFIRM_RESET_MESSAGE)) return;
         }
-        setContentForCurrentDoc(defaultInput);
+        setContentForCurrentDoc(DEFAULT_INPUT);
     };
 
     const clearDocument = () => {
@@ -1992,7 +1907,7 @@ const init = async () => {
                     loadDoc(doc, { updateHash: false });
                     return;
                 }
-                const fallback = docStore.get(docStore.getActiveId()) || docStore.ensureInitialDoc(defaultInput);
+                const fallback = docStore.get(docStore.getActiveId()) || docStore.ensureInitialDoc(DEFAULT_INPUT);
                 loadDoc(fallback, { updateHash: true });
                 return;
             }
@@ -2055,7 +1970,7 @@ const init = async () => {
                 try {
                     doc = docStore.create({ content: parsed.content, shareHash: normalized });
                 } catch {
-                    doc = docStore.ensureInitialDoc(defaultInput);
+                    doc = docStore.ensureInitialDoc(DEFAULT_INPUT);
                     loadDoc(doc, { updateHash: true });
                     return;
                 }
@@ -2071,17 +1986,17 @@ const init = async () => {
                 loadDoc(doc, { updateHash: false });
                 return;
             }
-            const fallback = docStore.ensureInitialDoc(defaultInput);
+            const fallback = docStore.ensureInitialDoc(DEFAULT_INPUT);
             loadDoc(fallback, { updateHash: true });
             return;
         }
         if (parsed && parsed.type === 'heading') {
             pendingHeading = parsed.id;
-            const doc = docStore.ensureInitialDoc(defaultInput);
+            const doc = docStore.ensureInitialDoc(DEFAULT_INPUT);
             loadDoc(doc, { updateHash: false });
             return;
         }
-        const doc = docStore.ensureInitialDoc(defaultInput);
+        const doc = docStore.ensureInitialDoc(DEFAULT_INPUT);
         loadDoc(doc, { updateHash: true });
     };
 

@@ -20,6 +20,7 @@
     "prepare": "husky",
     "update:css-version": "node scripts/update-css-version.mjs",
     "dev": "vite",
+    "prerender": "node scripts/prerender-default.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "serve-dist": "http-server dist -p 5001 -c-1",

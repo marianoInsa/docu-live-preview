@@ -1,8 +1,9 @@
-/** @type {{ startOnLoad: boolean, securityLevel: 'strict', suppressErrorRendering: boolean }} */
+/** @type {{ startOnLoad: boolean, securityLevel: 'strict', suppressErrorRendering: boolean, layout: 'dagre' }} */
 export const MERMAID_CONFIG = {
   startOnLoad: false,
   securityLevel: 'strict',
   suppressErrorRendering: true,
+  layout: 'dagre',
 };
 
 export function errorMessage(error) {
