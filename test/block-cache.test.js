@@ -63,6 +63,20 @@ describe('createBlockCache', () => {
         expect(cache.get('key')).toBeNull();
     });
 
+    it('drops entries without hanging when caps are zero or negative', () => {
+        for (const options of [
+            { maxEntries: 0 },
+            { maxEntries: -1 },
+            { maxChars: 0 },
+            { maxChars: -1 },
+        ]) {
+            const cache = createBlockCache(options);
+            cache.set('key', 'value');
+            expect(cache.size()).toBe(0);
+            expect(cache.get('key')).toBeNull();
+        }
+    });
+
     it('clears all entries and resets char accounting', () => {
         const cache = createBlockCache({ maxChars: 10 });
         cache.set('aa', '12345'); // 7 chars

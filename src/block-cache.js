@@ -36,7 +36,7 @@ export function createBlockCache({ maxEntries = 1000, maxChars = 500000 } = {}) 
             const chars = charCount(key, value);
             entries.set(key, { value, chars });
             totalChars += chars;
-            while (entries.size > maxEntries || totalChars > maxChars) {
+            while (entries.size > 0 && (entries.size > maxEntries || totalChars > maxChars)) {
                 evictOldest();
             }
         },
