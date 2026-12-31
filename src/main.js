@@ -1701,14 +1701,16 @@ const init = async () => {
             }
             return await task();
         } finally {
-            // Never restore a stale snapshot or theme over an edit or a theme
-            // toggle that happened while the export was in progress.
             const stateUnchanged = currentState === startState && revision === startRevision;
             const themeUnchanged = themeRevision === startThemeRevision;
-            if (stateUnchanged && themeUnchanged) {
-                if (snapshotWasActive && output) {
+            if (themeUnchanged) {
+                // Restore the theme even if the user edited during export; the
+                // edit changed the content, not the user's theme preference.
+                if (wasDark) applyTheme(true);
+                if (stateUnchanged && snapshotWasActive && output) {
+                    // Snapshot DOM is only restored when the content state did
+                    // not change during export.
                     const theme = startSnapshotTheme || (wasDark ? 'dark' : 'light');
-                    if (wasDark) applyTheme(true);
                     if (activateDefaultSnapshot(output, theme)) {
                         captureMermaidSnapshots(mermaidSnapshotCache, output, wasDark ? 'dark' : 'default');
                         enhancePreview();
@@ -1720,7 +1722,6 @@ const init = async () => {
                         if (currentState) currentState.snapshotActive = false;
                     }
                 } else if (wasDark) {
-                    applyTheme(true);
                     try {
                         await renderMermaidDiagrams('dark');
                     } catch {

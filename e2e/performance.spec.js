@@ -338,6 +338,54 @@ test('edit during export is not overwritten by snapshot restoration', async ({ p
   expect(state.dialogs).toEqual([]);
 });
 
+test('dark-mode edit during export keeps the edited preview and restores the dark theme', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+  await openAppMenu(page);
+  await page.locator('#theme-checkbox').check();
+  await closeAppMenu(page);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await pauseFontsReady(page);
+
+  await openAppMenu(page);
+  await page.locator('#export-button').click();
+  await page.locator('#export-menu.open').waitFor({ state: 'visible' });
+  const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+  await page.locator('#export-html').click();
+  await expect(page.locator('#export-button')).toBeDisabled();
+  await page.waitForFunction(() => /** @type {any} */ (window).__fontsReadyRequested === true);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+  const edited = '# Edited During Dark Export\n\nStill mine.\n';
+  await page.evaluate((value) => {
+    const textarea = document.querySelector('#editor-input');
+    if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('missing textarea');
+    textarea.value = value;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }, edited);
+  await expect(page.locator('#output h1')).toHaveCount(1);
+  await expect(page.locator('#output h1')).toHaveText('Edited During Dark Export');
+
+  await resolveFontsReady(page);
+  await downloadPromise;
+  await waitForExportIdle(page);
+
+  await expect(page.locator('#output h1')).toHaveCount(1);
+  await expect(page.locator('#output h1')).toHaveText('Edited During Dark Export');
+  await expect(page.locator('#output')).not.toHaveAttribute('data-snapshot', 'default');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#theme-checkbox')).toBeChecked();
+  expect(
+    await page.evaluate(() => document.querySelector('#preview-theme-dark')?.getAttribute('media')),
+  ).toBe('all');
+  expect(
+    await page.evaluate(() => document.querySelector('#preview-theme-light')?.getAttribute('media')),
+  ).toBe('not all');
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
 test('theme toggle during export is not overwritten by snapshot restoration', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
