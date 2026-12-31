@@ -66,12 +66,76 @@ describe('static boot guard', () => {
   });
 
   it.each([
-    ['stored docs index', { storage: { 'com.doculivepreview:docs_index': '[]' } }],
+    ['empty stored docs index', { storage: { 'com.doculivepreview:docs_index': '[]' } }],
     ['stored last state', { storage: { 'com.doculivepreview:last_state': '{}' } }],
     ['doc hash', { hash: '#doc=abc123' }],
     ['share hash', { hash: '#md=compressed' }],
   ])('hides the snapshot and leaves the textarea empty for %s', (_label, options) => {
     expectHidden(runBoot(options));
+  });
+
+  it('shows the snapshot when the stored active document is still the default text', () => {
+    const result = runBoot({
+      theme: 'dark',
+      storage: {
+        'com.doculivepreview:docs_index': JSON.stringify([
+          { id: 'abc123', title: 'Default document' },
+        ]),
+        'com.doculivepreview:active_doc': JSON.stringify('abc123'),
+        'com.doculivepreview:doc_abc123': JSON.stringify('# Default text'),
+      },
+    });
+    expect(result.output.getAttribute('data-snapshot')).toBe('default');
+    expect(result.output.querySelector('h1')?.textContent).toBe('Dark snapshot');
+    expect(result.textarea.value).toBe('# Default text');
+  });
+
+  it('shows the snapshot for a #doc hash when that stored document is the default text', () => {
+    const result = runBoot({
+      hash: '#doc=abc123',
+      storage: {
+        'com.doculivepreview:docs_index': JSON.stringify([
+          { id: 'abc123', title: 'Default document' },
+        ]),
+        'com.doculivepreview:active_doc': JSON.stringify('abc123'),
+        'com.doculivepreview:doc_abc123': JSON.stringify('# Default text'),
+      },
+    });
+    expect(result.output.getAttribute('data-snapshot')).toBe('default');
+    expect(result.textarea.value).toBe('# Default text');
+  });
+
+  it.each([
+    ['edited active document', {
+      docs_index: JSON.stringify([{ id: 'abc123' }, { id: 'def456' }]),
+      active_doc: JSON.stringify('def456'),
+      doc_abc123: JSON.stringify('# Default text'),
+      doc_def456: JSON.stringify('# Edited text'),
+    }],
+    ['missing active content', {
+      docs_index: JSON.stringify([{ id: 'abc123' }]),
+      active_doc: JSON.stringify('abc123'),
+    }],
+    ['malformed stored index', {
+      docs_index: 'not-json',
+    }],
+  ])('hides the snapshot for %s', (_label, entries) => {
+    const storage = Object.fromEntries(
+      Object.entries(entries).map(([key, value]) => [`com.doculivepreview:${key}`, value]),
+    );
+    expectHidden(runBoot({ storage }));
+  });
+
+  it.each([
+    ['unknown #doc hash', '#doc=missing', '# Default text'],
+    ['edited #doc hash document', '#doc=abc123', '# Edited text'],
+  ])('hides the snapshot for %s', (_label, hash, content) => {
+    const storage = {
+      'com.doculivepreview:docs_index': JSON.stringify([{ id: 'abc123' }]),
+      'com.doculivepreview:active_doc': JSON.stringify('abc123'),
+      'com.doculivepreview:doc_abc123': JSON.stringify(content),
+    };
+    expectHidden(runBoot({ hash, storage }));
   });
 
   it('hides the snapshot and leaves the textarea empty when storage throws', () => {
