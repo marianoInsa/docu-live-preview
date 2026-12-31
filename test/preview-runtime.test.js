@@ -94,6 +94,31 @@ describe('latest worker task', () => {
         expect(workers[0].terminated).toBe(true);
     });
 
+    it('terminates the warm worker after the idle timeout following an error response', async () => {
+        vi.useFakeTimers();
+        try {
+            const workers = [];
+            const task = createLatestWorkerTask(() => {
+                const worker = createFakeWorker();
+                workers.push(worker);
+                return worker;
+            }, { idleTimeoutMs: 5000 });
+
+            const pending = task.run({ type: 'compile', markdown: 'fail' });
+            const request = workers[0].messages[0];
+            workers[0].emit({ id: request.id, ok: false, error: { code: 'BOOM', message: 'worker boom' } });
+            await expect(pending).rejects.toMatchObject({ code: 'BOOM', message: 'worker boom' });
+            expect(workers[0].terminated).toBe(false);
+
+            vi.advanceTimersByTime(4999);
+            expect(workers[0].terminated).toBe(false);
+            vi.advanceTimersByTime(1);
+            expect(workers[0].terminated).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('rejects active and future tasks after dispose', async () => {
         const workers = [];
         const task = createLatestWorkerTask(() => {

@@ -95,6 +95,7 @@ export function createLatestWorkerTask(createWorker, { idleTimeoutMs = 30000 } =
             } else {
                 const payload = data.error || {};
                 current.reject(makeError(payload.message, payload.code));
+                if (worker) scheduleIdleTermination();
             }
         };
         created.onerror = (event) => {
