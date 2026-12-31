@@ -174,6 +174,34 @@ describe('createEditorController', () => {
     expect(controller.isUpgraded()).toBe(true);
   });
 
+  it.each(['blur', 'focusout'])(
+    'releases a canceled composition on %s so the swap is not permanently stalled',
+    async (eventType) => {
+      const { textarea, loader, create } = setup({ value: 'x' });
+      const controller = create();
+      const adapter = makeAdapter();
+      const createAdapter = vi.fn(() => adapter);
+      loader.mockReturnValue(Promise.resolve({ createCodeMirrorAdapter: createAdapter }));
+
+      textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      textarea.value = 'x+composing';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush();
+
+      // Loader resolved, but the active composition still blocks the swap.
+      expect(createAdapter).not.toHaveBeenCalled();
+      expect(controller.isUpgraded()).toBe(false);
+
+      // compositionend never fires; focus loss must release the swap.
+      textarea.dispatchEvent(new Event(eventType, { bubbles: false }));
+      await flush();
+
+      expect(createAdapter).toHaveBeenCalledTimes(1);
+      expect(/** @type {any[]} */ (createAdapter.mock.calls)[0][0].value).toBe('x+composing');
+      expect(controller.isUpgraded()).toBe(true);
+    }
+  );
+
   it('setValue and focus never trigger the loader or onChange', () => {
     const { textarea, loader, onChange, create } = setup({ value: 'abc' });
     const controller = create();

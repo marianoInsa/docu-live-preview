@@ -62,12 +62,17 @@ export function createEditorController({
     textarea.addEventListener('compositionstart', () => {
       composing = true;
     });
-    textarea.addEventListener('compositionend', () => {
+    const releaseComposition = () => {
       composing = false;
       const waiters = compositionEndWaiters.slice();
       compositionEndWaiters = [];
       for (const resolve of waiters) resolve();
-    });
+    };
+    textarea.addEventListener('compositionend', releaseComposition);
+    // A canceled IME composition on focus loss can omit `compositionend` in some
+    // browsers; releasing on blur/focusout prevents a permanently stalled swap.
+    textarea.addEventListener('blur', releaseComposition);
+    textarea.addEventListener('focusout', releaseComposition);
 
     const triggerUpgrade = () => {
       void upgrade();
