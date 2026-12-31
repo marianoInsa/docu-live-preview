@@ -1,7 +1,4 @@
 import * as monaco from 'monaco-editor';
-import mermaid from 'mermaid';
-// Boot now runs before window load; stop Mermaid's own load listener from racing the scheduled render.
-mermaid.startOnLoad = false;
 import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
@@ -27,6 +24,9 @@ import {
 import { copyPreviewToClipboard } from './clipboard.js';
 import { applyTheme, isPreviewDark } from './theme-runtime.js';
 import { toMonacoMarkers } from './engine/diagnostics.js';
+import { renderMermaid } from './engine/mermaid-renderer.js';
+import { ensureMathStyles } from './engine/math-styles.js';
+import { captureMermaidSnapshots, getSnapshotMermaidSvg } from './default-snapshot.js';
 import { scheduleAnalytics } from './analytics.js';
 import { DEFAULT_INPUT } from './sample-document.js';
 
@@ -83,6 +83,9 @@ const init = async () => {
     let exportInProgress = false;
     let previewRuntimePromise = null;
     let browserEnginePromise = null;
+    /** @type {Map<string, string>} */
+    const mermaidSnapshotCache = new Map();
+    const ensureMathStylesSafely = () => ensureMathStyles().catch(() => {});
     const loadPreviewRuntime = () => {
         if (!previewRuntimePromise) {
             previewRuntimePromise = import('./engine/browser-runtime.js').then((runtime) => ({
@@ -301,16 +304,6 @@ const init = async () => {
 
     // ----- mermaid -----
 
-    const configureMermaid = (theme) => {
-        mermaid.initialize(/** @type {any} */ ({
-            startOnLoad: false,
-            securityLevel: 'strict',
-            theme,
-            suppressErrorRendering: true,
-            parseError: () => {}
-        }));
-    };
-
     const showMermaidError = (element, error) => {
         const message = error && error.message ? error.message : 'Unable to render Mermaid chart.';
         element.classList.add('mermaid-error');
@@ -333,6 +326,7 @@ const init = async () => {
         if (!outputElement) {
             return;
         }
+        captureMermaidSnapshots(mermaidSnapshotCache, outputElement, theme);
         const pendingElements = () => /** @type {HTMLElement[]} */ (Array.from(outputElement.querySelectorAll('.mermaid')))
             .filter((element) => force || element.dataset.mermaidRenderedTheme !== theme);
         if (pendingElements().length === 0) {
@@ -340,47 +334,50 @@ const init = async () => {
         }
 
         const version = ++mermaidRenderVersion;
-        const { withMermaidLock } = await import('./engine/mermaid-lock.js');
-        return withMermaidLock(async () => {
+        const elements = pendingElements();
+        for (const [index, element] of elements.entries()) {
             if (version !== mermaidRenderVersion) {
                 return;
             }
-            configureMermaid(theme);
+            if (!element.isConnected) {
+                continue;
+            }
 
-            const elements = pendingElements();
-            for (const [index, element] of elements.entries()) {
+            const source = element.dataset.mermaidSource || element.textContent || '';
+            element.dataset.mermaidSource = source;
+            element.classList.remove('mermaid-error');
+
+            const snapshotSvg = getSnapshotMermaidSvg(mermaidSnapshotCache, source, theme);
+            if (snapshotSvg !== null) {
                 if (version !== mermaidRenderVersion) {
                     return;
                 }
-                if (!element.isConnected) {
-                    continue;
-                }
-
-                const source = element.dataset.mermaidSource || element.textContent;
-                element.dataset.mermaidSource = source;
-                element.classList.remove('mermaid-error');
-
-                const renderId = `mermaid-${Date.now()}-${version}-${index}`;
-                try {
-                    const { svg, bindFunctions } = await mermaid.render(renderId, source, element);
-                    if (version !== mermaidRenderVersion) {
-                        return;
-                    }
-                    element.innerHTML = svg;
-                    element.dataset.mermaidRenderedTheme = theme;
-                    if (typeof bindFunctions === 'function') {
-                        bindFunctions(element);
-                    }
-                } catch (error) {
-                    if (version === mermaidRenderVersion) {
-                        showMermaidError(element, error);
-                        element.dataset.mermaidRenderedTheme = theme;
-                    }
-                } finally {
-                    cleanupMermaidStray(renderId);
-                }
+                element.innerHTML = snapshotSvg;
+                element.dataset.mermaidRenderedTheme = theme;
+                continue;
             }
-        });
+
+            const renderId = `mermaid-${Date.now()}-${version}-${index}`;
+            try {
+                const { svg, bindFunctions } = await renderMermaid(source, { theme, renderId, element });
+                if (version !== mermaidRenderVersion) {
+                    return;
+                }
+                element.innerHTML = svg;
+                element.removeAttribute('data-mermaid-prerendered');
+                element.dataset.mermaidRenderedTheme = theme;
+                if (typeof bindFunctions === 'function') {
+                    bindFunctions(element);
+                }
+            } catch (error) {
+                if (version === mermaidRenderVersion) {
+                    showMermaidError(element, error);
+                    element.dataset.mermaidRenderedTheme = theme;
+                }
+            } finally {
+                cleanupMermaidStray(renderId);
+            }
+        }
     };
 
     const scheduleMermaidRender = () => {
@@ -535,6 +532,10 @@ const init = async () => {
     const prepareCompiledBlocks = async (state, compiled, runtime) => {
         const output = document.querySelector('#output');
         if (!output) return false;
+        if (typeof compiled.rawHtml === 'string' && compiled.rawHtml.includes('class="katex')) {
+            await ensureMathStylesSafely();
+            if (state !== currentState || state.previewCancelled) return false;
+        }
         const isLongPreview = state.text.length > LONG_PREVIEW_CHARS;
         if (compiled.hasRawHtml) {
             if (state !== currentState || state.previewCancelled) return false;
@@ -668,6 +669,10 @@ const init = async () => {
                 collectBlocks: true,
             });
             if (state !== currentState) return;
+            if (typeof compiled.rawHtml === 'string' && compiled.rawHtml.includes('class="katex')) {
+                await ensureMathStylesSafely();
+                if (state !== currentState) return;
+            }
             const output = document.querySelector('#output');
             if (output) {
                 applyPerBlockPreview(output, compiled, {
@@ -1683,6 +1688,7 @@ const init = async () => {
             applyTheme(false);
         }
         try {
+            await ensureMathStylesSafely();
             await renderMermaidDiagrams('default');
             try {
                 await document.fonts?.ready;
@@ -2023,7 +2029,13 @@ const init = async () => {
     setupInternalLinks();
     setupKeyboardShortcuts();
     setupHashRouting();
+    captureMermaidSnapshots(mermaidSnapshotCache, document.querySelector('#output'), getMermaidTheme());
     loadInitialDocument();
+    requestAnimationFrame(() => {
+        setTimeout(() => {
+            ensureMathStyles().catch(() => {});
+        }, 0);
+    });
     scheduleAnalytics();
 };
 
