@@ -151,12 +151,13 @@ async function measureRun(browser, baseUrl, size, variant = 'default') {
     });
     await installSampler(page);
     await page.goto(baseUrl, { waitUntil: 'load' });
-    await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+    await page.locator('#editor').waitFor({ state: 'visible', timeout: 30000 });
     await page.locator('#output h1').first().waitFor({ state: 'visible', timeout: 30000 });
     await page.waitForTimeout(300);
 
     await page.evaluate((value) => navigator.clipboard.writeText(value), markdown);
-    await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+    await page.locator('#editor').click({ position: { x: 80, y: 30 } });
+    await page.locator('.cm-editor').waitFor({ state: 'visible', timeout: 30000 });
     await page.keyboard.press('Control+A');
 
     await page.evaluate(({ targetSentinel, targetStatus }) => {
@@ -218,7 +219,7 @@ async function measureRun(browser, baseUrl, size, variant = 'default') {
         win.__benchTypingWatch = watch;
         win.__bench.start();
     }, typed);
-    await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+    await page.locator('.cm-editor').click({ position: { x: 80, y: 30 } });
     await page.keyboard.press('Control+End');
     await page.keyboard.type(typed, { delay: 80 });
     await page.waitForFunction(
