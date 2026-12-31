@@ -119,6 +119,14 @@ describe('static boot guard', () => {
     ['malformed stored index', {
       docs_index: 'not-json',
     }],
+    ['index with a null entry before an edited document', {
+      docs_index: JSON.stringify([null, { id: 'edited', title: 'Edited' }]),
+      doc_edited: JSON.stringify('# Edited text'),
+    }],
+    ['index with an entry missing an id before an edited document', {
+      docs_index: JSON.stringify([{ title: 'Broken' }, { id: 'edited', title: 'Edited' }]),
+      doc_edited: JSON.stringify('# Edited text'),
+    }],
   ])('hides the snapshot for %s', (_label, entries) => {
     const storage = Object.fromEntries(
       Object.entries(entries).map(([key, value]) => [`com.doculivepreview:${key}`, value]),
