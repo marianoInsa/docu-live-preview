@@ -1,4 +1,3 @@
-import * as monaco from 'monaco-editor';
 import { getItem, setItem, removeItem } from './storage.js';
 import { encodeShareHash, encodeDocHash, parseLocationHash } from './share-state.js';
 import { createDocumentStore } from './documents.js';
@@ -23,7 +22,7 @@ import {
 } from './export.js';
 import { copyPreviewToClipboard } from './clipboard.js';
 import { applyTheme, isPreviewDark } from './theme-runtime.js';
-import { toMonacoMarkers } from './engine/diagnostics.js';
+import { createEditorController } from './editor/controller.js';
 import { renderMermaid } from './engine/mermaid-renderer.js';
 import { ensureMathStyles } from './engine/math-styles.js';
 import { captureMermaidSnapshots, getSnapshotMermaidSvg } from './default-snapshot.js';
@@ -63,7 +62,6 @@ const init = async () => {
     let currentDocId = null;
     let activeShareHash = null;
     let pendingHeading = null;
-    let suppressEditorChange = false;
     let isScrolling = false;
     let scrollGuardRaf = null;
     let scrollGuardTimer = null;
@@ -235,72 +233,7 @@ const init = async () => {
         }
     };
 
-    // ----- editor -----
-
-    self.MonacoEnvironment = {
-        getWorker() {
-            return /** @type {any} */ (new Proxy({}, { get: () => () => {} }));
-        }
-    };
-
-    const setupEditor = () => {
-        // shortcut: legacy Monaco owns the pane until the editor controller migration removes this bridge
-        document.querySelector('#editor-input')?.remove();
-        const createdEditor = monaco.editor.create(document.querySelector('#editor'), {
-            fontSize: 14,
-            language: 'markdown',
-            minimap: { enabled: false },
-            scrollBeyondLastLine: false,
-            automaticLayout: true,
-            scrollbar: {
-                vertical: 'visible',
-                horizontal: 'visible'
-            },
-            wordWrap: 'on',
-            hover: { enabled: true },
-            quickSuggestions: false,
-            suggestOnTriggerCharacters: false,
-            folding: false
-        });
-
-        createdEditor.onDidChangeModelContent(() => {
-            if (suppressEditorChange) return;
-            const value = createdEditor.getValue();
-            if (value !== DEFAULT_INPUT) {
-                hasEdited = true;
-            }
-            updatePreviewAndValidation(value);
-            if (currentDocId) {
-                const saved = docStore.save(currentDocId, value);
-                updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
-                if (activeShareHash) {
-                    docStore.setShareHash(currentDocId, null);
-                    activeShareHash = null;
-                    replaceUrlHash(encodeDocHash(currentDocId));
-                }
-            }
-        });
-
-        createdEditor.onDidScrollChange((event) => {
-            if (!scrollBarSync || isScrolling) return;
-            const preview = document.querySelector('#preview');
-            if (!preview) return;
-            const layoutHeight = createdEditor.getLayoutInfo().height;
-            const editorScrollHeight = Number.isFinite(event.scrollHeight)
-                ? event.scrollHeight
-                : createdEditor.getScrollHeight();
-            const editorMax = editorScrollHeight - layoutHeight;
-            const previewMax = preview.scrollHeight - preview.clientHeight;
-            if (!(editorMax > 0) || !(previewMax > 0)) return;
-            const ratio = Math.min(1, Math.max(0, event.scrollTop / editorMax));
-            holdScrollGuard();
-            requestAnimationFrame(() => {
-                preview.scrollTop = ratio * previewMax;
-            });
-        });
-
-        return createdEditor;
-    };
+    // ----- editor (created via createEditorController at the entry point) -----
 
     // ----- mermaid -----
 
@@ -574,13 +507,9 @@ const init = async () => {
 
     // ----- validation -----
 
-    const MARKER_OWNER = 'docu-validation';
-
     const setValidationMarkers = (diagnostics) => {
-        if (!editor || !monaco.editor || typeof monaco.editor.setModelMarkers !== 'function') return;
-        const model = editor.getModel();
-        if (!model) return;
-        monaco.editor.setModelMarkers(model, MARKER_OWNER, toMonacoMarkers(diagnostics, monaco));
+        if (!editor) return;
+        editor.setDiagnostics(diagnostics);
     };
 
     const updateValidationStatus = ({ severity, text }) => {
@@ -1009,13 +938,7 @@ const init = async () => {
         cancelHeadingScroll();
         const preview = document.querySelector('#preview');
         if (preview) preview.scrollTop = 0;
-        if (editor) {
-            try {
-                editor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
-            } catch {
-                // editor layout may not be measured yet
-            }
-        }
+        if (editor) editor.scrollToStart();
     };
 
     const setupPreviewScrollSync = () => {
@@ -1025,7 +948,8 @@ const init = async () => {
             if (!scrollBarSync || isScrolling || !editor) return;
             const previewMax = preview.scrollHeight - preview.clientHeight;
             if (!(previewMax > 0)) return;
-            const editorMax = editor.getScrollHeight() - editor.getLayoutInfo().height;
+            const metrics = editor.getScrollMetrics();
+            const editorMax = metrics.scrollHeight - metrics.clientHeight;
             if (!(editorMax > 0)) return;
             const ratio = Math.min(1, Math.max(0, preview.scrollTop / previewMax));
             holdScrollGuard();
@@ -1113,14 +1037,7 @@ const init = async () => {
 
     const presetValue = (value) => {
         if (!editor) return;
-        suppressEditorChange = true;
-        try {
-            editor.setValue(typeof value === 'string' ? value : '');
-            editor.revealPosition({ lineNumber: 1, column: 1 });
-            editor.focus();
-        } finally {
-            suppressEditorChange = false;
-        }
+        editor.setValue(typeof value === 'string' ? value : '');
         hasEdited = false;
     };
 
@@ -1261,18 +1178,13 @@ const init = async () => {
         if (!checkbox) return;
         checkbox.checked = settings;
         applyTheme(settings);
-
-        if (monaco && monaco.editor && typeof monaco.editor.setTheme === 'function') {
-            monaco.editor.setTheme(settings ? 'vs-dark' : 'vs');
-        }
+        if (editor) editor.setTheme(settings);
 
         checkbox.addEventListener('change', (event) => {
             const checked = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
             applyTheme(checked);
             saveThemeSettings(checked);
-            if (monaco && monaco.editor && typeof monaco.editor.setTheme === 'function') {
-                monaco.editor.setTheme(checked ? 'vs-dark' : 'vs');
-            }
+            if (editor) editor.setTheme(checked);
             renderMermaidDiagrams().catch(() => {});
         });
     };
@@ -1947,8 +1859,11 @@ const init = async () => {
                 currentState.syncValidationStarted = false;
             }
             clearValidationUi();
-        } else if (currentState) {
-            scheduleValidationForState(currentState, { immediate: true });
+        } else {
+            if (editor) editor.upgrade();
+            if (currentState) {
+                scheduleValidationForState(currentState, { immediate: true });
+            }
         }
         if (editor) editor.layout();
     };
@@ -2006,12 +1921,54 @@ const init = async () => {
     };
 
     // ----- entry point -----
-    editor = setupEditor();
+
+    const editorInput = /** @type {HTMLTextAreaElement | null} */ (document.querySelector('#editor-input'));
+    const editorContainer = document.querySelector('#editor');
+    editor = createEditorController({
+        textarea: /** @type {HTMLTextAreaElement} */ (editorInput),
+        container: /** @type {HTMLElement} */ (editorContainer),
+        initialValue: editorInput ? editorInput.value : '',
+        onChange: (value) => {
+            if (value !== DEFAULT_INPUT) {
+                hasEdited = true;
+            }
+            updatePreviewAndValidation(value);
+            if (currentDocId) {
+                const saved = docStore.save(currentDocId, value);
+                updateActiveTabTitle(saved?.title ?? docStore.deriveTitle(value));
+                if (activeShareHash) {
+                    docStore.setShareHash(currentDocId, null);
+                    activeShareHash = null;
+                    replaceUrlHash(encodeDocHash(currentDocId));
+                }
+            }
+        },
+        onScroll: () => {
+            if (!scrollBarSync || isScrolling) return;
+            const preview = document.querySelector('#preview');
+            if (!preview) return;
+            const metrics = editor ? editor.getScrollMetrics() : null;
+            if (!metrics) return;
+            const editorMax = metrics.scrollHeight - metrics.clientHeight;
+            const previewMax = preview.scrollHeight - preview.clientHeight;
+            if (!(editorMax > 0) || !(previewMax > 0)) return;
+            const ratio = Math.min(1, Math.max(0, metrics.scrollTop / editorMax));
+            holdScrollGuard();
+            requestAnimationFrame(() => {
+                preview.scrollTop = ratio * previewMax;
+            });
+        },
+    });
+
     initThemeToggle(loadThemeSettings());
     initScrollBarSync(loadSetting(STORAGE_KEYS.scroll, false));
     initRtlToggle(loadSetting(STORAGE_KEYS.rtl, false));
     initGithubMarkdownToggle(loadSetting(STORAGE_KEYS.github, false));
     initProblemsToggle(loadSetting(STORAGE_KEYS.problems, false));
+    if (showProblems) {
+        // Restored diagnostics need markers, so upgrade CodeMirror up front.
+        editor.upgrade();
+    }
     setupPreviewScrollSync();
     setupOpenButton();
     setupHtmlToMarkdownButton();

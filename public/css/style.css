@@ -595,6 +595,24 @@ header a:focus-visible {
   height: 100%;
 }
 
+#editor-input {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 0;
+  margin: 0;
+  padding: 10px 12px;
+  font: 14px/1.5 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  background: var(--page-bg);
+  color: var(--text);
+  outline: none;
+  box-sizing: border-box;
+}
+
+#editor .cm-editor {
+  height: 100%;
+}
+
 #preview-wrapper {
   min-height: 100%;
   padding: 16px 24px 32px;

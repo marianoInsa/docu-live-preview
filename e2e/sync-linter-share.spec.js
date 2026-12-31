@@ -15,32 +15,18 @@ test.beforeEach(async ({ page }) => {
 });
 
 const readEditorScroll = (page) => page.evaluate(() => {
-  const editor = document.querySelector('.monaco-editor');
+  const editor = document.querySelector('.cm-editor');
   if (!editor) return null;
-  const scrollers = Array.from(editor.querySelectorAll('.monaco-scrollable-element')).map((el) => ({
-    top: Math.round(el.scrollTop),
-    left: Math.round(el.scrollLeft),
-  }));
-  const lines = /** @type {HTMLElement | null} */ (editor.querySelector('.lines-content'));
-  const slider = /** @type {HTMLElement | null} */ (editor.querySelector('.scrollbar.vertical .slider'));
-  const sliderRect = slider ? slider.getBoundingClientRect() : null;
+  const scroller = editor.querySelector('.cm-scroller');
   return {
-    scrollers,
-    maxScrollerTop: scrollers.reduce((max, item) => Math.max(max, item.top), 0),
-    linesTransform: lines ? lines.style.transform : '',
-    sliderTop: slider ? slider.style.top : '',
-    sliderTransform: slider ? slider.style.transform : '',
-    sliderRectTop: sliderRect ? Math.round(sliderRect.top * 10) / 10 : null,
-    sliderRectLeft: sliderRect ? Math.round(sliderRect.left * 10) / 10 : null,
+    top: scroller ? Math.round(scroller.scrollTop) : 0,
+    left: scroller ? Math.round(scroller.scrollLeft) : 0,
   };
 });
 
 const scrollSignature = (state) => JSON.stringify({
-  scrollers: state.scrollers.map((item) => item.top),
-  lines: state.linesTransform,
-  sliderTop: state.sliderTop,
-  sliderTransform: state.sliderTransform,
-  sliderRect: [state.sliderRectTop, state.sliderRectLeft],
+  top: state.top,
+  left: state.left,
 });
 
 test('sync scroll is bidirectional and settles without runaway loop', async ({ page }) => {
@@ -57,6 +43,12 @@ test('sync scroll is bidirectional and settles without runaway loop', async ({ p
     );
   }
   await setEditor(page, lines.join('\n'));
+  // CodeMirror keeps the caret in view after insert; reset to the top for a
+  // deterministic sync-scroll baseline.
+  await page.evaluate(() => {
+    const scroller = document.querySelector('.cm-editor .cm-scroller');
+    if (scroller) scroller.scrollTop = 0;
+  });
 
   await expect.poll(() =>
     page.evaluate(() => {
@@ -67,8 +59,7 @@ test('sync scroll is bidirectional and settles without runaway loop', async ({ p
 
   const editorStart = await readEditorScroll(page);
   expect(editorStart).not.toBeNull();
-  expect(editorStart.maxScrollerTop).toBe(0);
-  expect(editorStart.sliderRectTop).not.toBeNull();
+  expect(editorStart.top).toBe(0);
   const startSig = scrollSignature(editorStart);
 
   const dims = await page.evaluate(() => {
@@ -99,7 +90,7 @@ test('sync scroll is bidirectional and settles without runaway loop', async ({ p
   const editorAfterMid = await readEditorScroll(page);
   const midSig = scrollSignature(editorAfterMid);
 
-  await page.locator('.monaco-editor').hover({ position: { x: 200, y: 200 } });
+  await page.locator('.cm-editor').hover({ position: { x: 200, y: 200 } });
   await page.mouse.wheel(0, 700);
 
   await expect.poll(async () => {
@@ -115,7 +106,7 @@ test('sync scroll is bidirectional and settles without runaway loop', async ({ p
   expect(previewAfterWheel).toBeGreaterThan(previewAfterMid + 20);
   expect(editorAfterWheel).not.toBe(midSig);
 
-  await page.locator('.monaco-editor').click({ position: { x: 140, y: 120 } });
+  await page.locator('.cm-editor').click({ position: { x: 140, y: 120 } });
   await page.keyboard.press('Control+End');
 
   await expect.poll(async () => {
@@ -152,7 +143,7 @@ test('linter markers are visible in the editor', async ({ page }) => {
   await setEditor(page, lintMd);
 
   const countSquiggly = () =>
-    page.evaluate(() => document.querySelectorAll('.monaco-editor [class*="squiggly"]').length);
+    page.evaluate(() => document.querySelectorAll('.cm-editor [class*="cm-lintRange-"]').length);
 
   let hasSquiggly = false;
   try {
@@ -164,7 +155,7 @@ test('linter markers are visible in the editor', async ({ page }) => {
 
   let hoverMatch = false;
   if (!hasSquiggly) {
-    const line = page.locator('.monaco-editor .view-lines .view-line').first();
+    const line = page.locator('.cm-editor .cm-line').first();
     const box = await line.boundingBox().catch(() => null);
     if (box) {
       await page.mouse.move(
@@ -172,16 +163,12 @@ test('linter markers are visible in the editor', async ({ page }) => {
         box.y + box.height / 2
       );
       await expect.poll(() => page.evaluate(() => {
-        const hover = /** @type {HTMLElement | null} */ (document.querySelector('.monaco-hover'));
-        if (!hover) return '';
-        const style = getComputedStyle(hover);
-        return style.display === 'none' || style.visibility === 'hidden' ? '' : hover.innerText;
+        const hover = /** @type {HTMLElement | null} */ (document.querySelector('.cm-tooltip-lint'));
+        return hover ? hover.innerText : '';
       }), { timeout: 5000 }).toMatch(/MD\d{3}|markdownlint|Trailing spaces|Multiple consecutive blank lines/i).catch(() => {});
       const hoverText = await page.evaluate(() => {
-        const hover = /** @type {HTMLElement | null} */ (document.querySelector('.monaco-hover'));
-        if (!hover) return '';
-        const style = getComputedStyle(hover);
-        return style.display === 'none' || style.visibility === 'hidden' ? '' : hover.innerText;
+        const hover = /** @type {HTMLElement | null} */ (document.querySelector('.cm-tooltip-lint'));
+        return hover ? hover.innerText : '';
       });
       hoverMatch = /MD\d{3}|markdownlint|Trailing spaces|Multiple consecutive blank lines/i.test(hoverText);
     }
@@ -200,7 +187,7 @@ test('Ctrl+S creates a share hash, loads in a fresh context and updates on edit'
   await setEditor(page, shareDoc);
 
   const downloadsBefore = state.downloads;
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await page.locator('.cm-editor').click({ position: { x: 80, y: 30 } });
   await page.keyboard.press('Control+S');
   await expect.poll(() => page.evaluate(() => location.hash)).toMatch(/^#md=.{10,}/);
   const hash1 = await page.evaluate(() => location.hash);
@@ -233,7 +220,7 @@ test('Ctrl+S creates a share hash, loads in a fresh context and updates on edit'
   await expect.poll(() => page.evaluate(() => location.hash)).toMatch(/^#doc=/);
 
   const downloadsBefore2 = state.downloads;
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await page.locator('.cm-editor').click({ position: { x: 80, y: 30 } });
   await page.keyboard.press('Control+S');
   await expect.poll(() => page.evaluate(() => location.hash)).toMatch(/^#md=.{10,}/);
   const hash2 = await page.evaluate(() => location.hash);

@@ -40,8 +40,26 @@ export async function grantClipboard(page) {
 
 export async function gotoApp(page) {
   await page.goto('/', { waitUntil: 'load' });
-  await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+  await page.locator('#editor-input').waitFor({ state: 'visible', timeout: 30000 });
   await page.locator('#output h1').first().waitFor({ state: 'visible', timeout: 30000 });
+}
+
+// Waits for the CodeMirror editor to be mounted (upgrade always completes
+// after the first editing intent, or immediately when problems persist as on).
+export async function waitForEditor(page) {
+  await page.locator('.cm-editor').waitFor({ state: 'visible', timeout: 30000 });
+}
+
+// Clicks into the current editor pane: the raw textarea before CodeMirror
+// loads (the click itself triggers the upgrade) or the mounted editor after.
+export async function clickEditor(page, position = { x: 80, y: 30 }) {
+  const textarea = page.locator('#editor-input');
+  if ((await textarea.count()) > 0) {
+    await textarea.click({ position });
+    await waitForEditor(page);
+  } else {
+    await page.locator('.cm-editor').click({ position });
+  }
 }
 
 export async function openAppMenu(page) {
@@ -77,7 +95,7 @@ export async function enableProblems(page) {
 
 export async function setEditor(page, text) {
   await closeAppMenu(page);
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   await page.keyboard.insertText(text);
   await page.waitForTimeout(350);
@@ -88,7 +106,7 @@ export async function setEditorViaClipboard(page, text) {
   await closeAppMenu(page);
   await grantClipboard(page);
   await page.evaluate((value) => navigator.clipboard.writeText(value), text);
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Control+V');
   await page.waitForTimeout(350);

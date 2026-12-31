@@ -17,42 +17,30 @@ test.beforeEach(async ({ page }) => {
 const status = (page) => page.locator('#validation-status');
 
 const squigglyCount = (page) =>
-  page.evaluate(() => document.querySelectorAll('.monaco-editor [class*="squiggly"]').length);
+  page.evaluate(() => document.querySelectorAll('.cm-editor [class*="cm-lintRange-"]').length);
 
 const readHoverText = (page) =>
   page.evaluate(() => {
-    return Array.from(document.querySelectorAll('.monaco-hover'))
-      .map((hover) => {
-        const style = getComputedStyle(hover);
-        if (style.display === 'none' || style.visibility === 'hidden') return '';
-        return hover instanceof HTMLElement ? hover.innerText : '';
-      })
+    return Array.from(document.querySelectorAll('.cm-tooltip-lint'))
+      .map((hover) => (hover instanceof HTMLElement ? hover.innerText : ''))
       .filter(Boolean)
       .join('\n');
   });
 
 async function hoverLineForMarker(page, lineIndex, pattern) {
-  const line = page.locator('.monaco-editor .view-lines .view-line').nth(lineIndex);
-  const box = await line.boundingBox();
-  expect(box, `expected visible editor line ${lineIndex}`).not.toBeNull();
-  const width = box.width;
-  const offsets = [...new Set([8, 18, 32, 48, 68, 92, Math.min(width - 4, 160)].filter(
-    (offset) => offset >= 0 && offset <= width + 4
-  ))];
-  let last = '';
-  for (const offset of offsets) {
-    await page.mouse.move(1, 1);
-    await page.waitForTimeout(40);
-    await page.mouse.move(box.x + offset, box.y + box.height / 2);
-    try {
-      await expect.poll(() => readHoverText(page), { timeout: 900 }).toMatch(pattern);
-      last = await readHoverText(page);
-      return last;
-    } catch {
-      last = await readHoverText(page);
-    }
+  const line = page.locator('.cm-editor .cm-line').nth(lineIndex);
+  const mark = line.locator('[class*="cm-lintRange-"]').first();
+  let box = await mark.boundingBox().catch(() => null);
+  if (!box) {
+    box = await line.boundingBox().catch(() => null);
   }
-  return last;
+  expect(box, `expected visible editor line ${lineIndex}`).not.toBeNull();
+  const targetX = box.x + Math.max(2, Math.min(box.width / 2, box.width - 2));
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(40);
+  await page.mouse.move(targetX, box.y + box.height / 2);
+  await expect.poll(() => readHoverText(page), { timeout: 5000 }).toMatch(pattern);
+  return await readHoverText(page);
 }
 
 test('problems are hidden by default and can be toggled on and off', async ({ page }) => {
@@ -108,7 +96,7 @@ test('problems visibility preference persists across reload', async ({ page }) =
   await expect(status(page)).toHaveText('1 problem');
 
   await page.reload({ waitUntil: 'load' });
-  await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+  await page.locator('.cm-editor').waitFor({ state: 'visible', timeout: 30000 });
   await expect(page.locator('#toggle-problems-button')).toHaveText('Hide problems');
   await expect(page.locator('#toggle-problems-button')).toHaveAttribute('aria-pressed', 'true');
   await expect(status(page)).toBeVisible();
@@ -118,7 +106,8 @@ test('problems visibility preference persists across reload', async ({ page }) =
   await page.locator('#toggle-problems-button').click();
   await expect(status(page)).toBeHidden();
   await page.reload({ waitUntil: 'load' });
-  await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+  // Problems off on reload: CodeMirror does not load, so wait for the raw textarea.
+  await page.locator('#editor-input').waitFor({ state: 'visible', timeout: 30000 });
   await expect(page.locator('#toggle-problems-button')).toHaveText('Show problems');
   await expect(page.locator('#toggle-problems-button')).toHaveAttribute('aria-pressed', 'false');
   await expect(status(page)).toBeHidden();

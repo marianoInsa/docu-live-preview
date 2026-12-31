@@ -225,7 +225,7 @@ test('clear, new tabs, persistence and reset', async ({ page }) => {
   await expect.poll(() => state.dialogs.length).toBeGreaterThanOrEqual(1);
 
   await page.reload({ waitUntil: 'load' });
-  await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+  await page.locator('#editor-input').waitFor({ state: 'visible', timeout: 30000 });
   await expect(page.locator('.doc-tab')).toHaveCount(1);
   await expect(page.locator('.doc-tab.active .doc-tab-title')).toHaveText('Untitled');
   await expect.poll(async () => (await page.locator('#output').innerText()).trim()).toBe('');

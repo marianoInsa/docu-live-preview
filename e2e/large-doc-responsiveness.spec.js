@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import LZString from 'lz-string';
 import { createLargeDocument } from '../scripts/large-doc-fixture.mjs';
 import {
+  clickEditor,
   closeAppMenu,
   enableProblems,
   gotoApp,
@@ -13,32 +14,18 @@ import {
 } from './helpers.js';
 
 const readEditorScroll = (page) => page.evaluate(() => {
-  const editor = document.querySelector('.monaco-editor');
+  const editor = document.querySelector('.cm-editor');
   if (!editor) return null;
-  const scrollers = Array.from(editor.querySelectorAll('.monaco-scrollable-element')).map((el) => ({
-    top: Math.round(el.scrollTop),
-    left: Math.round(el.scrollLeft),
-  }));
-  const lines = /** @type {HTMLElement | null} */ (editor.querySelector('.lines-content'));
-  const slider = /** @type {HTMLElement | null} */ (editor.querySelector('.scrollbar.vertical .slider'));
-  const sliderRect = slider ? slider.getBoundingClientRect() : null;
+  const scroller = editor.querySelector('.cm-scroller');
   return {
-    scrollers,
-    maxScrollerTop: scrollers.reduce((max, item) => Math.max(max, item.top), 0),
-    linesTransform: lines ? lines.style.transform : '',
-    sliderTop: slider ? slider.style.top : '',
-    sliderTransform: slider ? slider.style.transform : '',
-    sliderRectTop: sliderRect ? Math.round(sliderRect.top * 10) / 10 : null,
-    sliderRectLeft: sliderRect ? Math.round(sliderRect.left * 10) / 10 : null,
+    top: scroller ? Math.round(scroller.scrollTop) : 0,
+    left: scroller ? Math.round(scroller.scrollLeft) : 0,
   };
 });
 
 const scrollSignature = (state) => JSON.stringify({
-  scrollers: state.scrollers.map((item) => item.top),
-  lines: state.linesTransform,
-  sliderTop: state.sliderTop,
-  sliderTransform: state.sliderTransform,
-  sliderRect: [state.sliderRectTop, state.sliderRectLeft],
+  top: state.top,
+  left: state.left,
 });
 
 test.beforeEach(async ({ page }) => {
@@ -53,7 +40,7 @@ test('stale large-document preview and validation cannot overwrite a newer edit'
 
   const large = createLargeDocument(125000);
   await page.evaluate((value) => navigator.clipboard.writeText(value), large.markdown);
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Control+V');
   // Let the compile worker start on the large document, then supersede it.
@@ -61,7 +48,7 @@ test('stale large-document preview and validation cannot overwrite a newer edit'
 
   const newest = '# Newest\n\nInvalid math $\\frac{$ stays here.\n';
   await page.evaluate((value) => navigator.clipboard.writeText(value), newest);
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Control+V');
 
@@ -76,7 +63,7 @@ test('stale large-document preview and validation cannot overwrite a newer edit'
   await expect(page.locator('#validation-status')).not.toHaveClass(/validation-status-incomplete/);
 
   const squiggles = await page.evaluate(
-    () => document.querySelectorAll('.monaco-editor [class*="squiggly"]').length
+    () => document.querySelectorAll('.cm-editor [class*="cm-lintRange-"]').length
   );
   expect(squiggles).toBeGreaterThan(0);
   expect(state.errors).toEqual([]);
@@ -98,7 +85,7 @@ test('falls back to synchronous rendering and validation when Worker constructio
 
   const doc = createLargeDocument(25000);
   await page.evaluate((value) => navigator.clipboard.writeText(value), doc.markdown);
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Control+V');
 
@@ -195,6 +182,13 @@ test('long document (>20,000 chars) scroll-sync stays bidirectional and stable w
     return preview ? preview.scrollHeight - preview.clientHeight : 0;
   })).toBeGreaterThan(500);
 
+  // CodeMirror keeps the caret in view after paste; reset to the top for a
+  // deterministic sync-scroll baseline.
+  await page.evaluate(() => {
+    const scroller = document.querySelector('.cm-editor .cm-scroller');
+    if (scroller) scroller.scrollTop = 0;
+  });
+
   const editorStart = await readEditorScroll(page);
   expect(editorStart).not.toBeNull();
   const startSig = scrollSignature(editorStart);
@@ -226,7 +220,7 @@ test('long document (>20,000 chars) scroll-sync stays bidirectional and stable w
   const previewAfterMid = await page.evaluate(() => document.querySelector('#preview').scrollTop);
   const midSig = scrollSignature(await readEditorScroll(page));
 
-  await page.locator('.monaco-editor').hover({ position: { x: 200, y: 200 } });
+  await page.locator('.cm-editor').hover({ position: { x: 200, y: 200 } });
   await page.mouse.wheel(0, 700);
 
   await expect.poll(async () => {
@@ -235,10 +229,10 @@ test('long document (>20,000 chars) scroll-sync stays bidirectional and stable w
     return previewTop > previewAfterMid + 20 && scrollSignature(editorState) !== midSig;
   }, { timeout: 15000 }).toBe(true);
 
-  // Wait for Monaco wheel scroll and the app's scroll guard (~80ms) to release.
+  // Wait for the editor wheel scroll and the app's scroll guard (~80ms) to release.
   await page.waitForTimeout(400);
   const previewAfterWheel = await page.evaluate(() => document.querySelector('#preview').scrollTop);
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await page.locator('.cm-editor').click({ position: { x: 80, y: 30 } });
   await page.keyboard.press('Control+End');
 
   await expect.poll(async () => {
@@ -352,7 +346,7 @@ test('simultaneous compile and lint worker failure falls back cleanly once', asy
   const doc = createLargeDocument(5000);
   const encoded = LZString.compressToEncodedURIComponent(doc.markdown);
   await page.goto(`/#md=${encoded}`, { waitUntil: 'load' });
-  await page.locator('.monaco-editor').waitFor({ state: 'visible', timeout: 30000 });
+  await page.locator('.cm-editor').waitFor({ state: 'visible', timeout: 30000 });
 
   await expect(page.locator('#output')).toContainText(doc.sentinel, { timeout: 30000 });
   await expect(page.locator('#validation-status')).toHaveText('1 problem', { timeout: 30000 });

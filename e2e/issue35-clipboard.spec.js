@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
+  clickEditor,
   closeAppMenu,
   grantClipboard,
   gotoApp,
@@ -22,7 +23,7 @@ test('issue #35: large markdown insert stays responsive and copy/paste round-tri
   const state = wirePage(page);
   await gotoApp(page);
 
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   const insertStart = Date.now();
   await page.keyboard.insertText(issue35Markdown);
@@ -33,7 +34,7 @@ test('issue #35: large markdown insert stays responsive and copy/paste round-tri
   const afterInsert = await page.evaluate(() => {
     const output = /** @type {HTMLElement | null} */ (document.querySelector('#output'));
     const title = /** @type {HTMLElement | null} */ (document.querySelector('.doc-tab.active .doc-tab-title'));
-    const editorEl = document.querySelector('.monaco-editor');
+    const editorEl = document.querySelector('.cm-editor');
     return {
       text: output?.innerText || '',
       tabTitle: title?.innerText || '',
@@ -52,7 +53,7 @@ test('issue #35: large markdown insert stays responsive and copy/paste round-tri
   const copied = await readClipboardText(page);
   await closeAppMenu(page);
 
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   const reinsertStart = Date.now();
   await page.keyboard.insertText(copied);
@@ -62,7 +63,7 @@ test('issue #35: large markdown insert stays responsive and copy/paste round-tri
   await expect(page.locator('#output')).toContainText('The server component performs the following functions');
   await expect(page.locator('.doc-tab.active .doc-tab-title')).toContainText('GptToUnityServer');
 
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Control+C');
   await expect.poll(async () => normalizeEol(await readClipboardText(page)))
@@ -72,7 +73,7 @@ test('issue #35: large markdown insert stays responsive and copy/paste round-tri
   await page.keyboard.press('Control+V');
   await expect(page.locator('#output h1')).toHaveText('GptToUnityServer', { timeout: 5000 });
   await expect(page.locator('#output')).toContainText('The server component performs the following functions');
-  expect(await page.evaluate(() => Boolean(document.querySelector('.monaco-editor')))).toBe(true);
+  expect(await page.evaluate(() => Boolean(document.querySelector('.cm-editor')))).toBe(true);
 
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);

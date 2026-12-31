@@ -60,6 +60,14 @@
     "yaml": "^2.9.1"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@lezer/highlight": "^1.2.5",
     "@oddbird/popover-polyfill": "^0.7.3",
     "dompurify": "^3.5.1",
     "emojilib": "2.4.0",
@@ -72,8 +80,7 @@
     "lz-string": "^1.5.0",
     "markdownlint": "^0.40.0",
     "marked": "^15.0.7",
-    "mermaid": "^12.2.0",
-    "monaco-editor": "^0.52.2"
+    "mermaid": "^12.2.0"
   },
   "overrides": {
     "katex": "$katex"

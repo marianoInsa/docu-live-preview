@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
+  clickEditor,
   closeAppMenu,
   downloadBuffer,
   downloadText,
@@ -180,7 +181,7 @@ test('open .md/.html, Save MD filename/content, and HTML to Markdown clipboard p
   await expect(page.locator('#output strong')).toHaveText('Bold');
   await expect(page.locator('#output table')).toHaveCount(1);
 
-  await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
+  await clickEditor(page);
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Control+C');
   await expect.poll(async () => normalizeEol(await readClipboardText(page))).toContain('# HTML Import');
