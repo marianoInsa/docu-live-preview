@@ -1,7 +1,16 @@
 import { test, expect } from '@playwright/test';
 import LZString from 'lz-string';
 import { createLargeDocument } from '../scripts/large-doc-fixture.mjs';
-import { enableProblems, gotoApp, grantClipboard, setEditor, setEditorViaClipboard, wirePage } from './helpers.js';
+import {
+  closeAppMenu,
+  enableProblems,
+  gotoApp,
+  grantClipboard,
+  openAppMenu,
+  setEditor,
+  setEditorViaClipboard,
+  wirePage,
+} from './helpers.js';
 
 const readEditorScroll = (page) => page.evaluate(() => {
   const editor = document.querySelector('.monaco-editor');
@@ -190,8 +199,10 @@ test('long document (>20,000 chars) scroll-sync stays bidirectional and stable w
   expect(editorStart).not.toBeNull();
   const startSig = scrollSignature(editorStart);
 
+  await openAppMenu(page);
   await page.locator('#sync-scroll-checkbox').check();
   await expect(page.locator('#sync-scroll-checkbox')).toBeChecked();
+  await closeAppMenu(page);
 
   const previewMax = await page.evaluate(() => {
     const preview = document.querySelector('#preview');

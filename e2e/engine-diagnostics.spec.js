@@ -1,8 +1,10 @@
 import { test, expect } from '@playwright/test';
 import {
+  closeAppMenu,
   enableProblems,
   grantClipboard,
   gotoApp,
+  openAppMenu,
   setEditor,
   setEditorViaClipboard,
   wirePage,
@@ -67,6 +69,7 @@ test('problems are hidden by default and can be toggled on and off', async ({ pa
   await expect(status(page)).toBeHidden();
   expect(await squigglyCount(page)).toBe(0);
 
+  await openAppMenu(page);
   await toggleButton.click();
   await expect(toggleButton).toHaveText('Hide problems');
   await expect(toggleButton).toHaveAttribute('aria-pressed', 'true');
@@ -85,6 +88,7 @@ test('problems are hidden by default and can be toggled on and off', async ({ pa
   await expect(status(page)).toBeHidden();
   expect(await squigglyCount(page)).toBe(0);
 
+  await openAppMenu(page);
   await toggleButton.click();
   await expect(status(page)).toBeVisible();
   await expect(status(page)).toHaveText('1 problem');
@@ -110,6 +114,7 @@ test('problems visibility preference persists across reload', async ({ page }) =
   await expect(status(page)).toBeVisible();
   await expect(status(page)).toHaveText('1 problem');
 
+  await openAppMenu(page);
   await page.locator('#toggle-problems-button').click();
   await expect(status(page)).toBeHidden();
   await page.reload({ waitUntil: 'load' });
@@ -173,10 +178,12 @@ test('GitHub Markdown highlight shows platform diagnostic after toggling', async
   await setEditor(page, '# Highlight\n\n==x==\n');
   await expect(status(page)).toBeHidden();
 
+  await openAppMenu(page);
   await page.locator('#github-markdown-checkbox').check();
   await expect(status(page)).toBeVisible();
   await expect(status(page)).toHaveText('1 problem');
   await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBeGreaterThan(0);
+  await closeAppMenu(page);
 
   const hover = await hoverLineForMarker(
     page,
@@ -185,9 +192,11 @@ test('GitHub Markdown highlight shows platform diagnostic after toggling', async
   );
   expect(hover).toMatch(/platform\/github\/highlight-unsupported|GitHub Markdown does not support/i);
 
+  await openAppMenu(page);
   await page.locator('#github-markdown-checkbox').uncheck();
   await expect.poll(() => squigglyCount(page), { timeout: 10000 }).toBe(0);
   await expect(status(page)).toBeHidden();
+  await closeAppMenu(page);
 
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);
@@ -228,8 +237,10 @@ test('two Mermaid diagrams keep the dark theme while validation runs', async ({ 
   test.setTimeout(120000);
   const state = wirePage(page);
   await gotoApp(page);
+  await openAppMenu(page);
   await page.locator('#theme-checkbox').check();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await closeAppMenu(page);
 
   const chain = (prefix, count) => {
     const lines = ['graph TD'];

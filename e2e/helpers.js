@@ -44,16 +44,39 @@ export async function gotoApp(page) {
   await page.locator('#output h1').first().waitFor({ state: 'visible', timeout: 30000 });
 }
 
+export async function openAppMenu(page) {
+  const button = page.locator('#menu-toggle-button');
+  if ((await button.count()) === 0) return;
+  await button.waitFor({ state: 'visible' });
+  if ((await button.getAttribute('aria-expanded')) !== 'true') {
+    await button.click();
+  }
+  await page.locator('#app-menu').waitFor({ state: 'visible' });
+}
+
+export async function closeAppMenu(page) {
+  const button = page.locator('#menu-toggle-button');
+  if ((await button.count()) === 0) return;
+  await button.waitFor({ state: 'visible' });
+  if ((await button.getAttribute('aria-expanded')) === 'true') {
+    await button.click();
+  }
+  await page.locator('#app-menu').waitFor({ state: 'hidden' });
+}
+
 export async function enableProblems(page) {
+  await openAppMenu(page);
   const button = page.locator('#toggle-problems-button');
   await button.waitFor({ state: 'visible' });
   if ((await button.getAttribute('aria-pressed')) !== 'true') {
     await button.click();
   }
   await page.locator('#toggle-problems-button[aria-pressed="true"]').waitFor({ state: 'visible' });
+  await closeAppMenu(page);
 }
 
 export async function setEditor(page, text) {
+  await closeAppMenu(page);
   await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
   await page.keyboard.press('Control+A');
   await page.keyboard.insertText(text);
@@ -62,6 +85,7 @@ export async function setEditor(page, text) {
 
 // Large CDP insertText is very slow; clipboard paste mirrors real user input.
 export async function setEditorViaClipboard(page, text) {
+  await closeAppMenu(page);
   await grantClipboard(page);
   await page.evaluate((value) => navigator.clipboard.writeText(value), text);
   await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
@@ -88,6 +112,7 @@ export async function readClipboardHtml(page) {
 }
 
 export async function exportViaMenu(page, itemSelector, timeout = 60000) {
+  await openAppMenu(page);
   await page.locator('#export-button').click();
   await page.locator('#export-menu.open').waitFor({ state: 'visible' });
   const downloadPromise = page.waitForEvent('download', { timeout });

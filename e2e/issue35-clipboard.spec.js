@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
+  closeAppMenu,
   grantClipboard,
   gotoApp,
   normalizeEol,
+  openAppMenu,
   readClipboardText,
   wirePage,
 } from './helpers.js';
@@ -43,10 +45,12 @@ test('issue #35: large markdown insert stays responsive and copy/paste round-tri
   expect(afterInsert.tabTitle).toContain('GptToUnityServer');
   expect(afterInsert.editorVisible).toBe(true);
 
+  await openAppMenu(page);
   await page.locator('#copy-button').click();
   await expect.poll(async () => normalizeEol(await readClipboardText(page)))
     .toBe(normalizeEol(issue35Markdown));
   const copied = await readClipboardText(page);
+  await closeAppMenu(page);
 
   await page.locator('.monaco-editor').click({ position: { x: 80, y: 30 } });
   await page.keyboard.press('Control+A');

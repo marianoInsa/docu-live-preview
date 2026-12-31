@@ -1,5 +1,14 @@
 import { test, expect } from '@playwright/test';
-import { BASE_URL, enableProblems, grantClipboard, gotoApp, setEditor, wirePage } from './helpers.js';
+import {
+  BASE_URL,
+  closeAppMenu,
+  enableProblems,
+  grantClipboard,
+  gotoApp,
+  openAppMenu,
+  setEditor,
+  wirePage,
+} from './helpers.js';
 
 test.beforeEach(async ({ page }) => {
   await grantClipboard(page);
@@ -67,8 +76,10 @@ test('sync scroll is bidirectional and settles without runaway loop', async ({ p
     return { previewMax: preview.scrollHeight - preview.clientHeight };
   });
 
+  await openAppMenu(page);
   await page.locator('#sync-scroll-checkbox').check();
   await expect(page.locator('#sync-scroll-checkbox')).toBeChecked();
+  await closeAppMenu(page);
 
   const midTarget = Math.floor(dims.previewMax * 0.5);
   const tolerance = Math.max(5, dims.previewMax * 0.02);

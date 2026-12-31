@@ -1,12 +1,14 @@
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
+  closeAppMenu,
   downloadBuffer,
   downloadText,
   exportViaMenu,
   grantClipboard,
   gotoApp,
   normalizeEol,
+  openAppMenu,
   readClipboardText,
   setEditor,
   setEditorViaClipboard,
@@ -143,6 +145,7 @@ test('open .md/.html, Save MD filename/content, and HTML to Markdown clipboard p
   await expect(page.locator('#output h1')).toHaveText('Opened Markdown');
   await expect(page.locator('#output')).toContainText('Body from file.');
 
+  await openAppMenu(page);
   const saveOpenedPromise = page.waitForEvent('download', { timeout: 20000 });
   await page.locator('#save-button').click();
   const saveOpened = await saveOpenedPromise;
@@ -150,6 +153,7 @@ test('open .md/.html, Save MD filename/content, and HTML to Markdown clipboard p
   const openedText = await downloadText(saveOpened);
   expect(openedText).toMatch(/# Opened Markdown\r?\n/);
   expect(openedText).toContain('Body from file.');
+  await closeAppMenu(page);
 
   const tabsBeforeNew = await page.locator('.doc-tab').count();
   await page.locator('#new-document-button').click();
@@ -158,6 +162,7 @@ test('open .md/.html, Save MD filename/content, and HTML to Markdown clipboard p
   await setEditor(page, saveMd);
   await expect(page.locator('.doc-tab.active .doc-tab-title')).toContainText('Save Check');
 
+  await openAppMenu(page);
   const saveCustomPromise = page.waitForEvent('download', { timeout: 20000 });
   await page.locator('#save-button').click();
   const saveCustom = await saveCustomPromise;
@@ -165,6 +170,7 @@ test('open .md/.html, Save MD filename/content, and HTML to Markdown clipboard p
   const customText = await downloadText(saveCustom);
   expect(normalizeEol(customText).trimEnd()).toBe(normalizeEol(saveMd).trimEnd());
   expect(state.downloads).toBe(2);
+  await closeAppMenu(page);
 
   const tabsBeforeHtml = await page.locator('.doc-tab').count();
   await page.locator('#open-file-input').setInputFiles(path.join(fixturesDir, 'open-test.html'));
@@ -188,6 +194,7 @@ test('open .md/.html, Save MD filename/content, and HTML to Markdown clipboard p
     await navigator.clipboard.write([item]);
   });
   const tabsBeforeClip = await page.locator('.doc-tab').count();
+  await openAppMenu(page);
   await page.locator('#html-to-markdown-button').click();
   await expect(page.locator('.doc-tab')).toHaveCount(tabsBeforeClip + 1);
   await expect(page.locator('#output h2')).toHaveText('Clipboard Heading');

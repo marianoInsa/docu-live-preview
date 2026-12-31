@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { grantClipboard, gotoApp, setEditor, wirePage } from './helpers.js';
+import { closeAppMenu, grantClipboard, gotoApp, openAppMenu, setEditor, wirePage } from './helpers.js';
 
 test.beforeEach(async ({ page }) => {
   await grantClipboard(page);
@@ -37,8 +37,10 @@ test('dark mode print emulation forces light scheme, background and no task bull
   const state = wirePage(page);
   await gotoApp(page);
 
+  await openAppMenu(page);
   await page.locator('#theme-checkbox').check();
   await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe('dark');
+  await closeAppMenu(page);
 
   const printMd = '# Print Check\n\n- [x] done task\n- [ ] undone task\n\nPlain paragraph in dark mode.\n';
   await setEditor(page, printMd);
@@ -102,6 +104,7 @@ test('swap sides, divider drag, double-click reset and preview-only', async ({ p
   const state = wirePage(page);
   await gotoApp(page);
 
+  await openAppMenu(page);
   await page.locator('#swap-layout-button').click();
   await expect(page.locator('#swap-layout-button')).toHaveAttribute('aria-pressed', 'true');
   const swapped = await layoutInfo(page);
@@ -144,6 +147,7 @@ test('swap sides, divider drag, double-click reset and preview-only', async ({ p
   expect(noOverlap(reset)).toBe(true);
   expect(widthsSumOk(reset)).toBe(true);
 
+  await openAppMenu(page);
   await page.locator('#preview-only-button').click();
   await expect(page.locator('#preview-only-button')).toHaveAttribute('aria-pressed', 'true');
   const previewOnly = await layoutInfo(page);
@@ -177,13 +181,32 @@ test.describe('mobile 390x844', () => {
       return doc.scrollWidth <= window.innerWidth + 2 && document.body.scrollWidth <= window.innerWidth + 2;
     })).toBe(true);
 
+    const docControls = await page.evaluate(() => {
+      const selectors = ['#new-document-button', '.doc-tab.active', '.doc-tab.active .doc-tab-title'];
+      return selectors.map((selector) => {
+        const el = document.querySelector(selector);
+        if (!el) return { selector, missing: true };
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return {
+          selector,
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+          inViewportX: rect.left >= -1 && rect.right <= window.innerWidth + 2,
+          visible: rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden',
+        };
+      });
+    });
+    const badDocControls = docControls.filter((item) => item.missing || !item.visible || !item.inViewportX);
+    expect(badDocControls).toEqual([]);
+
+    await openAppMenu(page);
     const controls = await page.evaluate(() => {
       const selectors = [
         '#open-button', '#save-button', '#clear-button', '#reset-button',
         '#copy-button', '#copy-preview-button', '#html-to-markdown-button', '#export-button',
         '#toggle-problems-button', '#preview-only-button', '#swap-layout-button',
         '#sync-scroll-checkbox', '#theme-checkbox', '#rtl-checkbox', '#github-markdown-checkbox',
-        '#new-document-button', '.doc-tab.active', '.doc-tab.active .doc-tab-title',
       ];
       return selectors.map((selector) => {
         const el = document.querySelector(selector);
@@ -258,6 +281,7 @@ test.describe('mobile 390x844', () => {
     await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe('dark');
     await page.locator('#theme-checkbox').uncheck();
     await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe('light');
+    await closeAppMenu(page);
 
     await page.locator('#new-document-button').click();
     await expect(page.locator('.doc-tab')).toHaveCount(2);

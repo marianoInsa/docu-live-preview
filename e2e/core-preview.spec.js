@@ -1,8 +1,10 @@
 import { test, expect } from '@playwright/test';
 import {
+  closeAppMenu,
   grantClipboard,
   gotoApp,
   normalizeEol,
+  openAppMenu,
   readClipboardHtml,
   readClipboardText,
   setEditor,
@@ -148,6 +150,7 @@ test('GitHub Markdown toggle strips raw inline style while keeping KaTeX and san
   expect(await page.evaluate(() => /** @type {any} */ (window).__xss)).toBeUndefined();
   await expect.poll(() => page.locator('#output .katex').count()).toBeGreaterThanOrEqual(1);
 
+  await openAppMenu(page);
   await page.locator('#github-markdown-checkbox').check();
   await expect.poll(() => centered.getAttribute('style')).toBeNull();
   expect(await page.locator('#output script').count()).toBe(0);
@@ -156,6 +159,7 @@ test('GitHub Markdown toggle strips raw inline style while keeping KaTeX and san
 
   await page.locator('#github-markdown-checkbox').uncheck();
   await expect.poll(async () => (await centered.getAttribute('style')) || '').toContain('text-align');
+  await closeAppMenu(page);
 
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);
@@ -165,6 +169,7 @@ test('RTL toggle applies direction and persists across reload', async ({ page })
   const state = wirePage(page);
   await gotoApp(page);
 
+  await openAppMenu(page);
   await page.locator('#rtl-checkbox').check();
   await expect.poll(() =>
     page.locator('#preview-wrapper').evaluate((el) => getComputedStyle(el).direction)
@@ -172,10 +177,12 @@ test('RTL toggle applies direction and persists across reload', async ({ page })
 
   await page.reload({ waitUntil: 'load' });
   await page.locator('#output h1').first().waitFor({ state: 'visible', timeout: 30000 });
+  await openAppMenu(page);
   await expect(page.locator('#rtl-checkbox')).toBeChecked();
   await expect.poll(() =>
     page.locator('#preview-wrapper').evaluate((el) => getComputedStyle(el).direction)
   ).toBe('rtl');
+  await closeAppMenu(page);
 
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);
@@ -188,6 +195,7 @@ test('copy MD, copy preview rich table style and code copy button', async ({ pag
   const tableMd = '# T\n\n| A | B |\n| :-: | ---: |\n| one | two |\n\n```js\nconst z = 42;\n```\n';
   await setEditor(page, tableMd);
 
+  await openAppMenu(page);
   await page.locator('#copy-button').click();
   await expect.poll(async () => normalizeEol(await readClipboardText(page))).toBe(tableMd);
 
@@ -195,6 +203,7 @@ test('copy MD, copy preview rich table style and code copy button', async ({ pag
   await expect.poll(async () => (await readClipboardHtml(page)).includes('<table')).toBe(true);
   const clipHtml = await readClipboardHtml(page);
   expect(clipHtml).toMatch(/style="[^"]*border/);
+  await closeAppMenu(page);
 
   const preCopyText = await page.locator('#output pre code').first().innerText();
   await page.locator('#output pre .code-copy-button').click();
@@ -208,8 +217,10 @@ test('clear, new tabs, persistence and reset', async ({ page }) => {
   const state = wirePage(page);
   await gotoApp(page);
 
+  await openAppMenu(page);
   await page.locator('#clear-button').click();
   await expect.poll(async () => (await page.locator('#output').innerText()).trim()).toBe('');
+  await closeAppMenu(page);
   await expect(page.locator('.doc-tab.active .doc-tab-title')).toHaveText('Untitled');
   await expect.poll(() => state.dialogs.length).toBeGreaterThanOrEqual(1);
 
@@ -231,6 +242,7 @@ test('clear, new tabs, persistence and reset', async ({ page }) => {
   await expect(page.locator('.doc-tab.active .doc-tab-title')).toContainText('Second Document');
   await expect(page.locator('#output h1')).toHaveText('Second Document');
 
+  await openAppMenu(page);
   await page.locator('#reset-button').click();
   await expect(page.locator('#output h1').first()).toHaveText('Markdown syntax guide');
   expect(state.dialogs.length).toBeGreaterThanOrEqual(2);
