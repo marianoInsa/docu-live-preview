@@ -138,7 +138,11 @@ $$
 $$
 `;
 
-const init = () => {
+const init = async () => {
+    if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+        await import('@oddbird/popover-polyfill');
+    }
+
     let editor = null;
     let hasEdited = false;
     let scrollBarSync = false;
@@ -1294,8 +1298,8 @@ const init = () => {
 
     // ----- preview CSS / theme -----
 
-    const PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=e3dc51b8a261';
-    const PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=df221bf84b9d';
+    const PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=a1a198514565';
+    const PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=5d3f5d9d207c';
 
     const setPreviewCss = (useDark) => {
         const link = document.getElementById('gh-markdown-link');
@@ -1729,6 +1733,17 @@ const init = () => {
         });
     };
 
+    const setupAppMenu = () => {
+        const button = document.querySelector('#menu-toggle-button');
+        const menu = document.querySelector('#app-menu');
+        if (!(button instanceof HTMLButtonElement) || !(menu instanceof HTMLElement)) return;
+        menu.addEventListener('toggle', () => {
+            const open = menu.matches(':popover-open');
+            button.setAttribute('aria-expanded', String(open));
+            button.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+        });
+    };
+
     const runWithoutCodeCopyButtons = async (task) => {
         const output = document.querySelector('#output');
         if (!output) throw new Error('Missing preview');
@@ -1943,6 +1958,7 @@ const init = () => {
             if (event.key === 'Escape') {
                 const menu = document.querySelector('#export-menu');
                 if (menu && menu.classList.contains('open')) {
+                    event.preventDefault();
                     closeExportMenu(true);
                 }
             }
@@ -2082,6 +2098,7 @@ const init = () => {
     setupCopyButton();
     setupCopyPreviewButton();
     setupExportMenu();
+    setupAppMenu();
     setupExportActions();
     setupLayoutControls();
     setupNewDocumentButton();

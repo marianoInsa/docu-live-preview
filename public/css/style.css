@@ -92,16 +92,15 @@ img {
 
 header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
+  gap: 12px;
   padding: 8px 16px;
   width: 100%;
   flex-shrink: 0;
   background-color: var(--header-bg);
   color: var(--header-text);
   font-size: 13px;
+  anchor-name: --app-header;
 }
 
 header a:link,
@@ -122,19 +121,61 @@ header a:focus-visible {
   border-radius: 4px;
 }
 
-#menu-items {
+.header-start {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
   flex: 1 1 auto;
+  gap: 10px;
   min-width: 0;
 }
 
+.menu-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--header-control-border);
+  border-radius: 6px;
+  background: var(--header-control-bg);
+  color: var(--header-text);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.menu-toggle:hover {
+  background: var(--header-control-hover);
+}
+
+.menu-toggle[aria-expanded="true"] {
+  background: var(--header-control-hover);
+  border-color: #58a6ff;
+}
+
+.menu-toggle:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 2px;
+}
+
+.menu-toggle svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
 .brand {
+  min-width: 0;
+  overflow: hidden;
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -143,12 +184,92 @@ header a:focus-visible {
   opacity: 0.85;
 }
 
+.app-menu {
+  --app-menu-top: 54px;
+  --app-menu-left: 16px;
+
+  position: fixed;
+  inset: auto;
+  top: var(--app-menu-top);
+  left: var(--app-menu-left);
+  width: min(360px, calc(100vw - 32px));
+  max-height: calc(100dvh - 70px);
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--header-control-border);
+  border-radius: 10px;
+  background: var(--header-bg);
+  color: var(--header-text);
+  box-shadow: var(--shadow);
+}
+
+/* stylelint-disable selector-class-pattern -- class added by @oddbird/popover-polyfill */
+[popover]:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+
+@supports not selector(:popover-open) {
+  [popover]:not(.\:popover-open) {
+    display: none;
+  }
+}
+/* stylelint-enable selector-class-pattern */
+
+@supports (position-area: block-end) {
+  .app-menu {
+    top: auto;
+    left: auto;
+    position-anchor: --app-header;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-inline;
+    margin-block-start: 6px;
+    margin-inline-start: var(--app-menu-left);
+  }
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
   min-width: 0;
+}
+
+.app-menu .toolbar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.app-menu .toolbar-group + .toolbar-group {
+  padding-top: 10px;
+  padding-left: 0;
+  border-top: 1px solid var(--header-control-border);
+  border-left: 0;
+}
+
+.app-menu .toolbar-group.toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.app-menu .export-dropdown {
+  position: static;
+  min-width: 0;
+  margin-top: 6px;
+  border-color: var(--header-control-border);
+  background: var(--header-control-bg);
+  box-shadow: none;
+}
+
+.app-menu .export-item {
+  color: var(--header-text);
+}
+
+.app-menu .export-item:hover {
+  background: var(--header-control-hover);
 }
 
 .toolbar-group {
@@ -977,17 +1098,20 @@ header a:focus-visible {
 /* Responsive */
 @media (width <= 760px) {
   header {
-    align-items: flex-start;
     padding: 8px 10px;
   }
 
-  #menu-items {
-    flex: 1 1 calc(100% - 36px);
-    gap: 8px;
+  .menu-toggle {
+    width: 36px;
+    height: 36px;
   }
 
-  .brand {
-    width: 100%;
+  .app-menu {
+    --app-menu-top: 58px;
+    --app-menu-left: 10px;
+
+    width: calc(100vw - 20px);
+    max-height: calc(100dvh - 68px);
   }
 
   .toolbar {

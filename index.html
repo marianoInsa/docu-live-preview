@@ -15,8 +15,8 @@
           var useDark = raw === 'dark';
           document.documentElement.setAttribute('data-theme', useDark ? 'dark' : 'light');
 
-          var PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=e3dc51b8a261';
-          var PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=df221bf84b9d';
+          var PREVIEW_CSS_LIGHT = 'css/github-markdown-light.css?v=a1a198514565';
+          var PREVIEW_CSS_DARK = 'css/github-markdown-dark_dimmed.css?v=5d3f5d9d207c';
           var href = useDark ? PREVIEW_CSS_DARK : PREVIEW_CSS_LIGHT;
 
           var link = document.createElement('link');
@@ -30,7 +30,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" type="text/css" href="css/style.css?v=8202a89a2536">
+    <link rel="stylesheet" type="text/css" href="css/style.css?v=6639d4a70f58">
     <link rel="icon" type="image/png" href="favicon.png?v=2">
     <script type="module" src="/src/main.js?v=1.13.0"></script>
     <title>Docu Live Preview</title>
@@ -49,8 +49,14 @@
   <body>
 
     <header>
-        <div id="menu-items">
+        <div class="header-start">
+            <button type="button" id="menu-toggle-button" class="menu-toggle" popovertarget="app-menu" aria-controls="app-menu" aria-expanded="false" aria-label="Open menu">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </button>
             <a class="brand" href="/">Docu Live Preview</a>
+        </div>
+        <div id="github"><a href="https://github.com/marianoInsa/docu-live-preview" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository"><img src="image/GitHub-Mark-Light-32px.webp" alt="GitHub repository"></a></div>
+        <nav id="app-menu" class="app-menu" popover="auto" aria-label="Application menu">
             <div class="toolbar" role="toolbar" aria-label="Editor actions">
                 <div class="toolbar-group">
                     <button type="button" id="open-button" class="toolbar-button">Open</button>
@@ -84,8 +90,7 @@
                     <button type="button" id="swap-layout-button" class="toolbar-button" aria-pressed="false">Swap sides</button>
                 </div>
             </div>
-        </div>
-        <div id="github"><a href="https://github.com/marianoInsa/docu-live-preview" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository"><img src="image/GitHub-Mark-Light-32px.webp" alt="GitHub repository"></a></div>
+        </nav>
     </header>
 
     <div id="document-tabs" role="tablist" aria-label="Documents">
