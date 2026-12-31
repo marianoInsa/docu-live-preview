@@ -16,6 +16,32 @@ import { encodeShareHash } from '../src/share-state.js';
 
 const HEAVY_JS = /(browser-runtime|browser-engine|codemirror|mermaid|markdownlint|worker|elk|katex)/i;
 
+async function pauseFontsReady(page) {
+  await page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    let resolveReady;
+    const ready = new Promise((resolve) => {
+      resolveReady = () => resolve({});
+    });
+    w.__resolveFontsReady = resolveReady;
+    w.__fontsReadyRequested = false;
+    Object.defineProperty(document.fonts, 'ready', {
+      configurable: true,
+      get() {
+        w.__fontsReadyRequested = true;
+        return ready;
+      },
+    });
+  });
+}
+
+async function resolveFontsReady(page) {
+  await page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__resolveFontsReady();
+  });
+}
+
 // Tracks only the heavy engine chunks. KaTeX CSS is allowed after first paint,
 // so stylesheets and the fonts they pull are kept out of `heavyJs`; KaTeX JS
 // (a `.js` asset) is still forbidden.
@@ -206,5 +232,220 @@ test('stored document still upgrades the editor on explicit editing intent', asy
   await page.waitForTimeout(350);
   await expect(page.locator('#output h1')).toHaveText('Edited Stored');
 
+  expect(state.errors).toEqual([]);
+});
+
+test('snapshot activation failure falls back to runtime rendering', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  await setEditor(page, '# Edited Before Fallback\n\nBody.');
+  await expect(page.locator('#output h1')).toHaveText('Edited Before Fallback');
+  await page.evaluate(() => {
+    document.querySelector('#default-preview-light')?.remove();
+  });
+
+  await setEditor(page, DEFAULT_INPUT);
+  await expect(page.locator('#output h1').first()).toHaveText('Markdown syntax guide');
+  await expect(page.locator('#output')).not.toHaveAttribute('data-snapshot', 'default');
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('theme toggle falls back to runtime when the snapshot template is missing', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+  await page.evaluate(() => {
+    document.querySelector('#default-preview-dark')?.remove();
+  });
+
+  await openAppMenu(page);
+  await page.locator('#theme-checkbox').check();
+  await closeAppMenu(page);
+
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#output')).not.toHaveAttribute('data-snapshot', 'default');
+  await expect(page.locator('#output h1').first()).toHaveText('Markdown syntax guide');
+  await expect(page.locator('#output pre.mermaid').first()).toHaveAttribute(
+    'data-mermaid-rendered-theme',
+    'dark',
+  );
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('pending heading from a shared link is consumed by the snapshot path', async ({ page }) => {
+  const state = wirePage(page);
+  await page.goto('/#tables', { waitUntil: 'load' });
+  await page.locator('#output h1').first().waitFor({ state: 'visible', timeout: 30000 });
+  await expect(page.locator('#output')).toHaveAttribute('data-snapshot', 'default');
+  await page.waitForFunction(() => {
+    const preview = document.querySelector('#preview');
+    return preview instanceof HTMLElement && preview.scrollTop > 0;
+  });
+
+  await page.evaluate(() => {
+    const preview = document.querySelector('#preview');
+    if (preview) preview.scrollTop = 0;
+  });
+  const filler = Array.from({ length: 120 }, (_, index) => `Filler paragraph ${index}.`).join('\n\n');
+  await setEditor(page, `# Edited Top\n\n${filler}\n\n## Tables\n\nEnd.`);
+  await expect(page.locator('#output h1')).toHaveText('Edited Top');
+  await page.waitForTimeout(100);
+
+  const scrollTop = await page.evaluate(() => document.querySelector('#preview')?.scrollTop ?? 0);
+  expect(scrollTop).toBeLessThan(50);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('edit during export is not overwritten by snapshot restoration', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+  await pauseFontsReady(page);
+
+  await openAppMenu(page);
+  await page.locator('#export-button').click();
+  await page.locator('#export-menu.open').waitFor({ state: 'visible' });
+  const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+  await page.locator('#export-html').click();
+  await expect(page.locator('#export-button')).toBeDisabled();
+  await page.waitForFunction(() => /** @type {any} */ (window).__fontsReadyRequested === true);
+
+  const edited = '# Edited During Export\n\nStill mine.\n';
+  await page.evaluate((value) => {
+    const textarea = document.querySelector('#editor-input');
+    if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('missing textarea');
+    textarea.value = value;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }, edited);
+  await expect(page.locator('#output h1')).toHaveCount(1);
+  await expect(page.locator('#output h1')).toHaveText('Edited During Export');
+  await expect(page.locator('#output')).not.toHaveAttribute('data-snapshot', 'default');
+
+  await resolveFontsReady(page);
+  await downloadPromise;
+  await waitForExportIdle(page);
+
+  await expect(page.locator('#output h1')).toHaveCount(1);
+  await expect(page.locator('#output h1')).toHaveText('Edited During Export');
+  await expect(page.locator('#output')).not.toHaveAttribute('data-snapshot', 'default');
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('theme toggle during export is not overwritten by snapshot restoration', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+  await page.evaluate(() => {
+    const template = document.querySelector('#default-preview-dark');
+    if (!(template instanceof HTMLTemplateElement)) throw new Error('missing dark template');
+    const marker = document.createElement('p');
+    marker.id = 'dark-template-marker';
+    marker.textContent = 'dark snapshot marker';
+    template.content.appendChild(marker);
+  });
+  await pauseFontsReady(page);
+
+  await openAppMenu(page);
+  await page.locator('#export-button').click();
+  await page.locator('#export-menu.open').waitFor({ state: 'visible' });
+  const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+  await page.locator('#export-html').click();
+  await expect(page.locator('#export-button')).toBeDisabled();
+  await page.waitForFunction(() => /** @type {any} */ (window).__fontsReadyRequested === true);
+
+  await page.evaluate(() => {
+    const checkbox = document.querySelector('#theme-checkbox');
+    if (!(checkbox instanceof HTMLInputElement)) throw new Error('missing theme checkbox');
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#output #dark-template-marker')).toHaveCount(1);
+
+  await resolveFontsReady(page);
+  await downloadPromise;
+  await waitForExportIdle(page);
+
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#output')).toHaveAttribute('data-snapshot', 'default');
+  await expect(page.locator('#output #dark-template-marker')).toHaveCount(1);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('failed export setup restores the dark theme', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+  await setEditor(page, '# Runtime Document\n\nNo diagrams.');
+  await expect(page.locator('#output h1')).toHaveText('Runtime Document');
+  await openAppMenu(page);
+  await page.locator('#theme-checkbox').check();
+  await closeAppMenu(page);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+  await page.evaluate(() => {
+    const output = document.querySelector('#output');
+    if (!output) throw new Error('missing output');
+    const el = /** @type {any} */ (output);
+    const original = el.querySelectorAll.bind(el);
+    el.querySelectorAll = (selector) => {
+      if (selector === '.mermaid') throw new Error('forced mermaid failure');
+      return original(selector);
+    };
+  });
+
+  await openAppMenu(page);
+  await page.locator('#export-button').click();
+  await page.locator('#export-menu.open').waitFor({ state: 'visible' });
+  await page.locator('#export-html').click();
+  await waitForExportIdle(page);
+
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(
+    await page.evaluate(() => document.querySelector('#preview-theme-dark')?.getAttribute('media')),
+  ).toBe('all');
+  expect(state.dialogs).toContain('Unable to export HTML. Please try again.');
+  expect(state.errors).toEqual([]);
+});
+
+test('failed export task restores the dark snapshot and theme', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+  await page.evaluate(() => {
+    const template = document.querySelector('#default-preview-dark');
+    if (!(template instanceof HTMLTemplateElement)) throw new Error('missing dark template');
+    const marker = document.createElement('p');
+    marker.id = 'dark-template-marker';
+    marker.textContent = 'dark snapshot marker';
+    template.content.appendChild(marker);
+  });
+  await openAppMenu(page);
+  await page.locator('#theme-checkbox').check();
+  await closeAppMenu(page);
+  await expect(page.locator('#output #dark-template-marker')).toHaveCount(1);
+
+  await page.evaluate(() => {
+    URL.createObjectURL = () => {
+      throw new Error('forced download failure');
+    };
+  });
+
+  await openAppMenu(page);
+  await page.locator('#export-button').click();
+  await page.locator('#export-menu.open').waitFor({ state: 'visible' });
+  await page.locator('#export-html').click();
+  await waitForExportIdle(page);
+
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#output')).toHaveAttribute('data-snapshot', 'default');
+  await expect(page.locator('#output #dark-template-marker')).toHaveCount(1);
+  expect(state.dialogs).toContain('Unable to export HTML. Please try again.');
   expect(state.errors).toEqual([]);
 });

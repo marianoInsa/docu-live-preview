@@ -34,6 +34,21 @@ export function activateDefaultSnapshot(output, theme, doc = document) {
 }
 
 /**
+ * Ensure the output shows the snapshot template for `theme`, reusing an
+ * already active matching snapshot without touching the DOM.
+ * @param {any} output
+ * @param {'light' | 'dark' | string} theme
+ * @param {'light' | 'dark' | null} [activeTheme]
+ * @param {Document} [doc]
+ * @returns {boolean} false when activation is needed but the template is missing or empty
+ */
+export function ensureDefaultSnapshot(output, theme, activeTheme = null, doc = document) {
+  if (!output) return false;
+  if (isDefaultSnapshotActive(output) && activeTheme === theme) return true;
+  return activateDefaultSnapshot(output, theme, doc);
+}
+
+/**
  * Remove the snapshot marker without touching the output children.
  * @param {any} output
  * @returns {void}

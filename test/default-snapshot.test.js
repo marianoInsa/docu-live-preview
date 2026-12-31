@@ -4,6 +4,7 @@ import {
   activateDefaultSnapshot,
   captureMermaidSnapshots,
   clearDefaultSnapshot,
+  ensureDefaultSnapshot,
   getDefaultSnapshotTemplate,
   getSnapshotMermaidSvg,
   isDefaultSnapshotActive,
@@ -85,6 +86,38 @@ describe('default snapshot templates', () => {
 
   it('isDefaultSnapshotActive tolerates null', () => {
     expect(isDefaultSnapshotActive(null)).toBe(false);
+  });
+
+  it('ensureDefaultSnapshot reuses an active snapshot for the same theme without touching it', () => {
+    const output = doc.createElement('div');
+    output.innerHTML = '<p>current</p>';
+    output.dataset.snapshot = 'default';
+    doc.getElementById('default-preview-light').remove();
+
+    expect(ensureDefaultSnapshot(output, 'light', 'light', doc)).toBe(true);
+    expect(output.innerHTML).toBe('<p>current</p>');
+    expect(isDefaultSnapshotActive(output)).toBe(true);
+  });
+
+  it('ensureDefaultSnapshot activates the requested template when inactive or theme differs', () => {
+    const output = doc.createElement('div');
+
+    expect(ensureDefaultSnapshot(output, 'light', null, doc)).toBe(true);
+    expect(output.querySelector('h1')).not.toBeNull();
+    expect(ensureDefaultSnapshot(output, 'dark', 'light', doc)).toBe(true);
+    expect(output.querySelector('h2')).not.toBeNull();
+    expect(isDefaultSnapshotActive(output)).toBe(true);
+  });
+
+  it('ensureDefaultSnapshot returns false when activation is needed but the template is missing or empty', () => {
+    const output = doc.createElement('div');
+    output.innerHTML = '<p>keep</p>';
+    doc.getElementById('default-preview-dark').remove();
+
+    expect(ensureDefaultSnapshot(output, 'dark', 'light', doc)).toBe(false);
+    expect(output.innerHTML).toBe('<p>keep</p>');
+    expect(isDefaultSnapshotActive(output)).toBe(false);
+    expect(ensureDefaultSnapshot(null, 'light', 'light', doc)).toBe(false);
   });
 });
 

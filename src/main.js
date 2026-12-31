@@ -29,6 +29,7 @@ import {
     activateDefaultSnapshot,
     captureMermaidSnapshots,
     clearDefaultSnapshot,
+    ensureDefaultSnapshot,
     getSnapshotMermaidSvg,
     isDefaultSnapshotActive,
 } from './default-snapshot.js';
@@ -78,6 +79,7 @@ const init = async () => {
     let lintTimer = null;
     let renderTimer = null;
     let revision = 0;
+    let themeRevision = 0;
     let currentState = null;
     let lastCompileMs = 0;
     let workersEnabled = typeof Worker !== 'undefined';
@@ -855,21 +857,25 @@ const init = async () => {
         // compiling: no engine, KaTeX JS, Mermaid, CodeMirror or lint load here.
         if (!githubMode && text === DEFAULT_INPUT) {
             const output = document.querySelector('#output');
-            if (output) {
-                const theme = getSnapshotTheme();
-                if (!isDefaultSnapshotActive(output) || activeSnapshotTheme !== theme) {
-                    activateDefaultSnapshot(output, theme);
-                }
+            const theme = getSnapshotTheme();
+            if (output && ensureDefaultSnapshot(output, theme, activeSnapshotTheme)) {
                 captureMermaidSnapshots(mermaidSnapshotCache, output, getMermaidTheme());
                 enhancePreview();
                 activeSnapshotTheme = theme;
+                state.previewApplied = true;
+                state.snapshotActive = true;
+                if (pendingHeading) {
+                    const headingId = pendingHeading;
+                    pendingHeading = null;
+                    requestAnimationFrame(() => scrollToHeading(headingId, 'auto'));
+                }
+                if (showProblems) {
+                    scheduleValidationForState(state, { immediate: immediateValidation });
+                }
+                return;
             }
-            state.previewApplied = true;
-            state.snapshotActive = true;
-            if (showProblems) {
-                scheduleValidationForState(state, { immediate: immediateValidation });
-            }
-            return;
+            // Activation failed (missing or empty template): fall through to
+            // the runtime compile path instead of claiming a snapshot is shown.
         }
         clearDefaultSnapshot(document.querySelector('#output'));
         activeSnapshotTheme = null;
@@ -1218,6 +1224,7 @@ const init = async () => {
 
         checkbox.addEventListener('change', (event) => {
             const checked = /** @type {HTMLInputElement} */ (event.currentTarget).checked;
+            themeRevision += 1;
             applyTheme(checked);
             saveThemeSettings(checked);
             if (editor) editor.setTheme(checked);
@@ -1230,10 +1237,15 @@ const init = async () => {
                     captureMermaidSnapshots(mermaidSnapshotCache, output, getMermaidTheme());
                     enhancePreview();
                     activeSnapshotTheme = theme;
+                    return;
                 }
-            } else {
-                renderMermaidDiagrams().catch(() => {});
+                // Template missing: fall back to the runtime path and stop
+                // claiming a snapshot is active.
+                currentState.snapshotActive = false;
+                clearDefaultSnapshot(output);
+                activeSnapshotTheme = null;
             }
+            renderMermaidDiagrams().catch(() => {});
         });
     };
 
@@ -1645,21 +1657,43 @@ const init = async () => {
     const withLightPreview = async (task) => {
         const wasDark = isPreviewDark();
         const output = document.querySelector('#output');
-        const snapshotActive = Boolean(output && isDefaultSnapshotActive(output));
-        await ensureMathStylesSafely();
-        if (wasDark) {
-            applyTheme(false);
-        }
-        if (snapshotActive && output) {
-            // The prerendered light template already contains KaTeX and the
-            // Mermaid SVG; no runtime render is needed for export.
-            activateDefaultSnapshot(output, 'light');
-            captureMermaidSnapshots(mermaidSnapshotCache, output, 'default');
-            enhancePreview();
-        } else {
-            await renderMermaidDiagrams('default');
-        }
+        const startState = currentState;
+        const startRevision = revision;
+        const startThemeRevision = themeRevision;
+        const startSnapshotTheme = activeSnapshotTheme;
+        const snapshotWasActive = Boolean(
+            output
+            && currentState
+            && currentState.snapshotActive
+            && isDefaultSnapshotActive(output)
+        );
         try {
+            await ensureMathStylesSafely();
+            if (isPreviewDark()) {
+                applyTheme(false);
+            }
+            const snapshotNowActive = Boolean(
+                output
+                && currentState
+                && currentState.snapshotActive
+                && isDefaultSnapshotActive(output)
+            );
+            if (snapshotNowActive && output) {
+                // The prerendered light template already contains KaTeX and the
+                // Mermaid SVG; no runtime render is needed for export.
+                if (activateDefaultSnapshot(output, 'light')) {
+                    captureMermaidSnapshots(mermaidSnapshotCache, output, 'default');
+                    enhancePreview();
+                    activeSnapshotTheme = 'light';
+                } else {
+                    clearDefaultSnapshot(output);
+                    activeSnapshotTheme = null;
+                    if (currentState) currentState.snapshotActive = false;
+                    await renderMermaidDiagrams('default');
+                }
+            } else {
+                await renderMermaidDiagrams('default');
+            }
             try {
                 await document.fonts?.ready;
             } catch {
@@ -1667,19 +1701,31 @@ const init = async () => {
             }
             return await task();
         } finally {
-            if (snapshotActive && output) {
-                const theme = wasDark ? 'dark' : 'light';
-                if (wasDark) applyTheme(true);
-                activateDefaultSnapshot(output, theme);
-                captureMermaidSnapshots(mermaidSnapshotCache, output, wasDark ? 'dark' : 'default');
-                enhancePreview();
-                activeSnapshotTheme = theme;
-            } else if (wasDark) {
-                applyTheme(true);
-                try {
-                    await renderMermaidDiagrams('dark');
-                } catch {
-                    // restore best effort
+            // Never restore a stale snapshot or theme over an edit or a theme
+            // toggle that happened while the export was in progress.
+            const stateUnchanged = currentState === startState && revision === startRevision;
+            const themeUnchanged = themeRevision === startThemeRevision;
+            if (stateUnchanged && themeUnchanged) {
+                if (snapshotWasActive && output) {
+                    const theme = startSnapshotTheme || (wasDark ? 'dark' : 'light');
+                    if (wasDark) applyTheme(true);
+                    if (activateDefaultSnapshot(output, theme)) {
+                        captureMermaidSnapshots(mermaidSnapshotCache, output, wasDark ? 'dark' : 'default');
+                        enhancePreview();
+                        activeSnapshotTheme = theme;
+                        if (currentState) currentState.snapshotActive = true;
+                    } else {
+                        clearDefaultSnapshot(output);
+                        activeSnapshotTheme = null;
+                        if (currentState) currentState.snapshotActive = false;
+                    }
+                } else if (wasDark) {
+                    applyTheme(true);
+                    try {
+                        await renderMermaidDiagrams('dark');
+                    } catch {
+                        // restore best effort
+                    }
                 }
             }
         }
