@@ -11,13 +11,25 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUTPUT_PATH = resolve(ROOT, 'src/generated/default-preview.json');
 const MERMAID_BUNDLE_PATH = resolve(ROOT, 'node_modules/mermaid/dist/mermaid.min.js');
 
-function readVersions() {
-  const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
-  const dependencies = pkg.dependencies ?? {};
+/**
+ * @param {Record<string, { version?: string }>} packages
+ * @param {string} name
+ */
+function lockVersion(packages, name) {
+  const entry = packages[`node_modules/${name}`];
+  if (!entry || typeof entry.version !== 'string' || entry.version === '') {
+    throw new Error(`Missing resolved version for ${name} in package-lock.json`);
+  }
+  return entry.version;
+}
+
+export function readVersions() {
+  const lock = JSON.parse(readFileSync(resolve(ROOT, 'package-lock.json'), 'utf8'));
+  const packages = lock.packages ?? {};
   return {
-    marked: dependencies.marked ?? 'unknown',
-    katex: dependencies.katex ?? 'unknown',
-    mermaid: dependencies.mermaid ?? 'unknown',
+    marked: lockVersion(packages, 'marked'),
+    katex: lockVersion(packages, 'katex'),
+    mermaid: lockVersion(packages, 'mermaid'),
   };
 }
 
