@@ -67,12 +67,15 @@
     "html2canvas": "^1.4.1",
     "jsdom": "^27.4.0",
     "jspdf": "^4.2.1",
-    "katex": "^0.16.47",
+    "katex": "^0.19.6",
     "lz-string": "^1.5.0",
     "markdownlint": "^0.40.0",
     "marked": "^15.0.7",
     "mermaid": "^12.2.0",
     "monaco-editor": "^0.52.2",
     "node-emoji": "^2.2.0"
+  },
+  "overrides": {
+    "katex": "$katex"
   }
 }
