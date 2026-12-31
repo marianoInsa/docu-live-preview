@@ -900,6 +900,7 @@ const init = async () => {
             const output = document.querySelector('#output');
             const theme = getSnapshotTheme();
             if (output && ensureDefaultSnapshot(output, theme, activeSnapshotTheme)) {
+                output.classList.remove('long-preview');
                 captureSnapshots(output, getMermaidTheme());
                 enhancePreview();
                 refreshScrollMetrics();

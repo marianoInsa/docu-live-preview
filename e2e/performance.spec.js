@@ -8,6 +8,7 @@ import {
   gotoApp,
   openAppMenu,
   setEditor,
+  setEditorViaClipboard,
   waitForExportIdle,
   wirePage,
 } from './helpers.js';
@@ -336,6 +337,22 @@ test('first edit replaces the snapshot and reuses cached Mermaid without a Merma
   // The SVG comes from the snapshot cache, so no Mermaid chunk is requested.
   await expect(page.locator('#output pre.mermaid svg').first()).toBeVisible();
   expect(mermaidRequests).toEqual([]);
+
+  expect(state.errors).toEqual([]);
+  expect(state.dialogs).toEqual([]);
+});
+
+test('returning to the default snapshot clears the stale long-preview class', async ({ page }) => {
+  const state = wirePage(page);
+  await gotoApp(page);
+
+  const large = `# Large\n\n${'Long paragraph text.\n\n'.repeat(1200)}`;
+  await setEditorViaClipboard(page, large);
+  await expect(page.locator('#output')).toHaveClass(/long-preview/, { timeout: 30000 });
+
+  await setEditorViaClipboard(page, DEFAULT_INPUT);
+  await expect(page.locator('#output')).toHaveAttribute('data-snapshot', 'default');
+  await expect(page.locator('#output')).not.toHaveClass(/long-preview/);
 
   expect(state.errors).toEqual([]);
   expect(state.dialogs).toEqual([]);
